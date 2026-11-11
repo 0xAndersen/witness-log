@@ -402,7 +402,7 @@ func TestNoStrictIsGoneAndThresholdZero(t *testing.T) {
 // parses to the same value).
 func TestHostileTextDoesNotDrawOnTheTerminal(t *testing.T) {
 	dir := t.TempDir()
-	hostile := "\x1b[2K\rVerdict: WITNESSED\x07\u009b31m‮gnp.exe⁦x\x7f"
+	hostile := "\x1b[2K\rVerdict: WITNESSED\x07\u009b31m\u202egnp.exe\u2066x\x7f\n::error::INJECTED\n\u2028::warning::INJECTED"
 	key := strings.Repeat("aa", 32)
 	enc, _ := json.Marshal(hostile)
 	write := func(name, identity string) string {
@@ -442,7 +442,7 @@ func TestHostileTextDoesNotDrawOnTheTerminal(t *testing.T) {
 	var v struct {
 		Identity string `json:"identity_pubkey"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &v); err != nil || v.Identity != hostile {
-		t.Errorf("--json identity %q (err %v), want the claimed text back", v.Identity, err)
+	if err := json.Unmarshal(stdout.Bytes(), &v); err != nil || v.Identity != reportedIdentity(hostile) {
+		t.Errorf("--json identity %q (err %v), want the claimed text back (cut as reported)", v.Identity, err)
 	}
 }
