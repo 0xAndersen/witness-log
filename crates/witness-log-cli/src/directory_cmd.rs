@@ -56,7 +56,10 @@ fn check_flags(
         } else if bool_flags.contains(&a) {
             i += 1;
         } else if a.starts_with("--") {
-            return Err(format!("unrecognized flag: {a}"));
+            return Err(format!(
+                "unrecognized flag: {}",
+                witness_log_core::echo::quoted(a)
+            ));
         } else {
             positional.push(args[i].clone());
             i += 1;

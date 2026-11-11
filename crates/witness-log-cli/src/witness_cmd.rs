@@ -988,13 +988,20 @@ fn cmd_info(args: &[String]) -> ExitCode {
     };
     match http::request(&u, "GET", "/", b"", Duration::from_secs(5)) {
         Ok((200, body, _)) => {
-            println!("{}", String::from_utf8_lossy(&body));
+            // The witness's own description, as JSON. Re-serialized, so a
+            // string in it cannot carry a raw line break onto the terminal;
+            // a body that is not JSON is shown on one line.
+            let text = String::from_utf8_lossy(&body);
+            match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
+                Err(_) => println!("{}", untrusted_text(&text)),
+            }
             ExitCode::SUCCESS
         }
         Ok((st, body, _)) => {
             eprintln!(
                 "{url}: HTTP {st}: {}",
-                String::from_utf8_lossy(&body).trim()
+                untrusted_text(&String::from_utf8_lossy(&body))
             );
             ExitCode::from(1)
         }

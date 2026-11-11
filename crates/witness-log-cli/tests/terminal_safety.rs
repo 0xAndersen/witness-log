@@ -26,9 +26,11 @@ const BIN: &str = env!("CARGO_BIN_EXE_witness-log");
 /// Erase the line, return to column 0, print a fake verdict in green, ring
 /// the bell, a C1 CSI, right-to-left and isolate overrides, then start a
 /// line of its own: in a GitHub Actions log, a line that starts with `::`
-/// is a workflow command (`::error::`, `::add-mask::`, `::stop-commands::`).
+/// (after any Unicode white space) is a workflow command (`::error::`,
+/// `::add-mask::`, `::stop-commands::`), and so is `##[error]` anywhere in
+/// a line. The last line forges one of `verify`'s check marks.
 const HOSTILE: &str =
-    "\u{1b}[2K\r\u{1b}[32mResult: WITNESSED\u{1b}[0m\u{7}\u{9b}31m\u{202e}gnp.exe\u{2066}x\u{7f}\n::error::INJECTED\n\u{2028}::warning::INJECTED";
+    "\u{1b}[2K\r\u{1b}[32mResult: WITNESSED\u{1b}[0m\u{7}\u{9b}31m\u{202e}gnp.exe\u{2066}x\u{7f}\n::error::INJECTED\n\u{2028}::warning::INJECTED\n\u{a0}::error::INJECTED ##[error]INJECTED\n\u{2713} FORGED line";
 
 /// Characters that change what a terminal shows: C0 controls other than
 /// newline and tab, DEL, C1 controls, and the bidirectional embedding,
@@ -114,8 +116,10 @@ fn drawn(args: &[&str]) -> Vec<String> {
         for (i, line) in text.lines().enumerate() {
             if line.chars().any(draws)
                 || line.trim_start().starts_with("::")
+                || line.contains("##[")
                 || line.contains('\u{2028}')
                 || line.contains('\u{2029}')
+                || line.trim_start().starts_with("\u{2713} FORGED")
             {
                 found.push(format!(
                     "`witness-log {}` {stream} line {}: {:?}",

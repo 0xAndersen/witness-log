@@ -27,12 +27,22 @@ codes were always right; what a person or a CI log showed need not be.
     paragraph separators and the bidirectional marks, overrides and isolates
     are written as `\uXXXX`. That is also JSON's escape, so `--json` output
     still parses to the same values.
-  - A line that would start with `::` has its first colon written as
-    `\u003a`.
+  - A line that would start with `::` (after any Unicode white space, as
+    the runner trims it) has its first colon written as `\u003a`. The
+    runner's older `##[command]` form counts anywhere in a line, so every
+    `##[` is written as `#\u0023[`.
   - `c2sp show --raw` still writes the note's exact bytes.
   - A closed pipe ends output quietly instead of panicking.
 - **Go `witness-log-verify`:** the same rules, applied to everything it
-  writes.
+  writes. The Go library's messages quote a session key, a payload hash or
+  a fleet origin that is not hex, as they already quoted other fields.
+- **Text that came from elsewhere stays on its own line:**
+  - `doctor` findings, which quote directory names, operator labels and
+    the software a live witness reports;
+  - `witness info`, which now re-serializes the witness's JSON, or prints
+    a body that is not JSON on one line;
+  - arguments the CLIs echo in usage errors (`--identity`, `--threshold`,
+    `--min-witnesses`, an unknown flag or `explain` topic), now quoted.
 - **Library messages are one line.** `echo::bounded` now escapes line breaks,
   controls and bidirectional characters, as `echo::quoted` already did. That
   is the bounded form of a refused input that every binding returns. This
@@ -44,12 +54,18 @@ codes were always right; what a person or a CI log showed need not be.
 - New test: `crates/witness-log-cli/tests/terminal_safety.rs` checks `verify`
   (text, `--explain`, with a directory), `bind`, `diff`, `witness
   verify-evidence`, `c2sp verify`, `doctor`, `directory build` and
-  `explain`. Go has `TestHostileTextDoesNotDrawOnTheTerminal`.
+  `explain`. It also checks for `::` lines (including after a no-break
+  space), `##[`, and a forged check-mark line. Go has
+  `TestHostileTextDoesNotDrawOnTheTerminal`. An independent review of the
+  first version of this fix found the `##[` form, the Unicode white space,
+  `doctor`, `witness info`, the Go library messages and the echoed
+  arguments; all are fixed here.
 
 ### Also
 
 - wasm `bind_value` and Python `bind_dossiers` cut a claimed identity longer
-  than a key to 64 characters and "…", as the CLI and Go do. Before, a
+  than a key (64 bytes of UTF-8) to 64 characters and "…", as the CLI and
+  Go do. Before, a
   hostile identity was copied whole into the result and the error message.
   This was a known residual in 0.7.0.
 - Getting-Witnessed waits for both witnesses to answer `/health` instead of
@@ -63,8 +79,11 @@ codes were always right; what a person or a CI log showed need not be.
   `--json` consumer that parses the JSON sees the same values. One that
   reads the raw bytes sees `\u202e` where a raw U+202E used to be.
 - Failure and parse-error messages that quote an input carry `\u{a}` and
-  similar where the input had a line break or a control character. Message
-  wording was never normative (SPEC.md §9.2).
+  similar where the input had a line break or a control character. Usage
+  errors quote the argument they refuse (`got "abc"` where they said
+  `got 'abc'`). Message wording was never normative (SPEC.md §9.2).
+- `witness info` prints the witness's JSON re-serialized (same values,
+  this tool's formatting).
 - Python `bind_dossiers` and wasm `bind_value` report a claimed identity
   over 64 characters cut, with "…".
 

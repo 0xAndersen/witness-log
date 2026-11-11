@@ -165,7 +165,7 @@ func agentCheckpointFromEntry(entry []byte, identity []byte) (*Checkpoint, error
 	}
 	origin := CanonicalOrigin(identity)
 	if cp.Origin != origin {
-		return nil, fmt.Errorf("entry is a checkpoint of %s, not of this identity (%s)", cp.Origin, origin)
+		return nil, fmt.Errorf("entry is a checkpoint of %s, not of this identity (%s)", echo(cp.Origin), origin)
 	}
 	if _, err := note.Verify([]VerifierKey{NewEd25519VerifierKey(origin, identity)}); err != nil {
 		return nil, fmt.Errorf("entry is not signed by this identity: %w", err)

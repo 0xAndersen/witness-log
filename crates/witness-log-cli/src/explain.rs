@@ -118,7 +118,7 @@ pub fn run_explain(topic: Option<&str>, json: bool) -> ExitCode {
             let needle = t.to_ascii_uppercase().replace(['_', ' '], "-");
             let found: Vec<&VerdictDoc> = VERDICTS.iter().filter(|v| v.name == needle).collect();
             if found.is_empty() {
-                eprintln!("unknown topic: {t}");
+                eprintln!("unknown topic: {}", witness_log_core::echo::quoted(t));
                 eprintln!("  known: witnessed, split-view, consistent-unwitnessed, unanchored, diverged, invalid");
                 eprintln!("  or run `witness-log explain` for all of them");
                 return ExitCode::from(2);

@@ -1012,9 +1012,12 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 let v = args
                     .get(i + 1)
                     .ok_or("--threshold requires a value between 0.0 and 1.0")?;
-                threshold = v
-                    .parse::<f64>()
-                    .map_err(|_| format!("--threshold value '{v}' is not a valid number"))?;
+                threshold = v.parse::<f64>().map_err(|_| {
+                    format!(
+                        "--threshold value {} is not a valid number",
+                        witness_log_core::echo::quoted(v)
+                    )
+                })?;
                 if !(0.0..=1.0).contains(&threshold) {
                     return Err(format!(
                         "--threshold must be between 0.0 and 1.0, got {threshold}"
@@ -1035,7 +1038,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                     .get(i + 1)
                     .ok_or("--min-witnesses requires a positive integer")?;
                 let n: usize = v.parse().map_err(|_| {
-                    format!("--min-witnesses value '{v}' is not a positive integer")
+                    format!(
+                        "--min-witnesses value {} is not a positive integer",
+                        witness_log_core::echo::quoted(v)
+                    )
                 })?;
                 if n == 0 {
                     return Err("--min-witnesses must be at least 1".to_string());
@@ -1086,7 +1092,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                     .ok_or("--identity requires a hex-encoded public key")?;
                 if !is_hex32(v) {
                     return Err(format!(
-                        "--identity must be a 32-byte Ed25519 public key as 64 hex characters, got '{v}'"
+                        "--identity must be a 32-byte Ed25519 public key as 64 hex characters, got {}",
+                        witness_log_core::echo::quoted(v)
                     ));
                 }
                 identity = Some(v.clone());
@@ -1116,7 +1123,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 // silently under different settings than the caller
                 // intended. See the pre-launch review, finding 22.
                 return Err(format!(
-                    "unrecognized flag: {other}\n  run `witness-log --help` for usage"
+                    "unrecognized flag: {}\n  run `witness-log --help` for usage",
+                    witness_log_core::echo::quoted(other)
                 ));
             }
             other => {

@@ -25,6 +25,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	witnesslog "github.com/0xAndersen/witness-log/clients/go"
 )
@@ -204,10 +206,10 @@ func parseVerifyArgs(args []string) (*verifyArgs, error) {
 			}
 			f, perr := strconv.ParseFloat(v, 64)
 			if !rustFloat.MatchString(v) || perr != nil {
-				return nil, fmt.Errorf("--threshold value '%s' is not a valid number", v)
+				return nil, fmt.Errorf("--threshold value %s is not a valid number", echoArg(v))
 			}
 			if !(f >= 0 && f <= 1) {
-				return nil, fmt.Errorf("--threshold must be between 0.0 and 1.0, got %s", v)
+				return nil, fmt.Errorf("--threshold must be between 0.0 and 1.0, got %s", echoArg(v))
 			}
 			a.threshold, a.thresholdSet = f, true
 		case "--revocations":
@@ -223,7 +225,7 @@ func parseVerifyArgs(args []string) (*verifyArgs, error) {
 			}
 			n, perr := strconv.ParseUint(strings.TrimPrefix(v, "+"), 10, 64)
 			if !rustUsize.MatchString(v) || perr != nil || n > math.MaxInt {
-				return nil, fmt.Errorf("--min-witnesses value '%s' is not a positive integer", v)
+				return nil, fmt.Errorf("--min-witnesses value %s is not a positive integer", echoArg(v))
 			}
 			if n == 0 {
 				return nil, errors.New("--min-witnesses must be at least 1")
@@ -265,7 +267,7 @@ func parseVerifyArgs(args []string) (*verifyArgs, error) {
 				return nil, err
 			}
 			if !isHex32(v) {
-				return nil, fmt.Errorf("--identity must be a 32-byte Ed25519 public key as 64 hex characters, got '%s'", v)
+				return nil, fmt.Errorf("--identity must be a 32-byte Ed25519 public key as 64 hex characters, got %s", echoArg(v))
 			}
 			a.identity = v
 		case "--directory":
@@ -285,7 +287,7 @@ func parseVerifyArgs(args []string) (*verifyArgs, error) {
 				return nil, fmt.Errorf("unrecognized flag: %s", arg)
 			}
 			if havePath {
-				return nil, fmt.Errorf("unexpected extra argument: '%s' (path already set)", arg)
+				return nil, fmt.Errorf("unexpected extra argument: %s (path already set)", echoArg(arg))
 			}
 			a.path, havePath = arg, true
 		}
@@ -322,13 +324,17 @@ func drawsOnTerminal(r rune) bool {
 // one, so a line that looks like one came from an input; its first ':' is
 // written as \u003a.
 func isWorkflowCommand(line string) bool {
-	return strings.HasPrefix(strings.TrimLeft(line, " \t"), "::")
+	return strings.HasPrefix(strings.TrimLeftFunc(line, unicode.IsSpace), "::")
 }
+
+// legacyCommand is the runner's older command form, ##[command], which it
+// finds anywhere in a line; its second '#' is written as \u0023.
+const legacyCommand = "##["
 
 func (t terminalSafe) Write(p []byte) (int, error) {
 	s := string(p)
 	lines := strings.Split(s, "\n")
-	clean := strings.IndexFunc(s, drawsOnTerminal) < 0
+	clean := strings.IndexFunc(s, drawsOnTerminal) < 0 && !strings.Contains(s, legacyCommand)
 	for _, l := range lines {
 		if isWorkflowCommand(l) {
 			clean = false
@@ -355,10 +361,21 @@ func (t terminalSafe) Write(p []byte) (int, error) {
 			}
 		}
 	}
-	if _, err := io.WriteString(t.w, b.String()); err != nil {
+	out := strings.ReplaceAll(b.String(), legacyCommand, "#\\u0023[")
+	if _, err := io.WriteString(t.w, out); err != nil {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// echoArg: an argument, quoted and bounded, as a message quotes it. A value
+// pasted from a hostile page cannot start a line of its own.
+func echoArg(v string) string {
+	if utf8.RuneCountInString(v) > 64 {
+		r := []rune(v)
+		return strconv.Quote(string(r[:64])) + fmt.Sprintf("… (%d bytes)", len(v))
+	}
+	return strconv.Quote(v)
 }
 
 // oneLine: s with line breaks escaped, for an identity printed in text.

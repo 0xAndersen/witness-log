@@ -103,7 +103,10 @@ fn split_args<'a>(
         } else if bool_flags.contains(&a) {
             i += 1;
         } else if a.starts_with("--") && a.len() > 2 {
-            return Err(format!("unrecognized flag: {a}"));
+            return Err(format!(
+                "unrecognized flag: {}",
+                witness_log_core::echo::quoted(a)
+            ));
         } else {
             positional.push(&args[i]);
             i += 1;

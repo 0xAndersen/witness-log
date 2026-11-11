@@ -293,10 +293,11 @@ class _Matching:
 
 
 def _reported_identity(claimed: str) -> str:
-    """An identity a dossier claims, as ``bind`` reports it: whole when it is
-    at most 64 characters (a key, in hex, is 64), otherwise its first 64 and
-    "…". The CLI, Go and the browser engine report it the same way."""
-    return claimed if len(claimed) <= 64 else claimed[:64] + "\u2026"
+    """An identity a dossier claims, as ``bind`` reports it: whole when its
+    UTF-8 encoding is at most 64 bytes (a key, in hex, is 64), otherwise its
+    first 64 characters and "…". The CLI, Go and the browser engine report
+    it the same way."""
+    return claimed if len(claimed.encode("utf-8", "surrogatepass")) <= 64 else claimed[:64] + "\u2026"
 
 
 def bind_dossiers(dossier_a: Any, dossier_b: Any) -> Dict[str, Any]:

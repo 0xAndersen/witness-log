@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 const testdata = "../../testdata"
@@ -402,7 +403,7 @@ func TestNoStrictIsGoneAndThresholdZero(t *testing.T) {
 // parses to the same value).
 func TestHostileTextDoesNotDrawOnTheTerminal(t *testing.T) {
 	dir := t.TempDir()
-	hostile := "\x1b[2K\rVerdict: WITNESSED\x07\u009b31m\u202egnp.exe\u2066x\x7f\n::error::INJECTED\n\u2028::warning::INJECTED"
+	hostile := "\x1b[2K\rVerdict: WITNESSED\x07\u009b31m\u202egnp.exe\u2066x\x7f\n::error::INJECTED\n\u2028::warning::INJECTED\n\u00a0::error::INJECTED ##[error]INJECTED\n\u2713 FORGED line"
 	key := strings.Repeat("aa", 32)
 	enc, _ := json.Marshal(hostile)
 	write := func(name, identity string) string {
@@ -416,7 +417,8 @@ func TestHostileTextDoesNotDrawOnTheTerminal(t *testing.T) {
 	a, b := write("a.json", string(enc)), write("b.json", `"`+key+`"`)
 	draws := func(s string) bool {
 		for _, l := range strings.Split(s, "\n") {
-			if isWorkflowCommand(l) {
+			if isWorkflowCommand(l) || strings.Contains(l, "##[") ||
+				strings.HasPrefix(strings.TrimLeftFunc(l, unicode.IsSpace), "\u2713 FORGED") {
 				return true
 			}
 		}

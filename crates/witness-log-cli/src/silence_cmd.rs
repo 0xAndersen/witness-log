@@ -165,7 +165,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 i += 1;
             }
             other if other.starts_with("--") => {
-                return Err(format!("unrecognized flag: {other}"));
+                return Err(format!(
+                    "unrecognized flag: {}",
+                    witness_log_core::echo::quoted(other)
+                ));
             }
             other => {
                 if receipt_path.is_some() {

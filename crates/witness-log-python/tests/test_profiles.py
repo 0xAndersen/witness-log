@@ -332,6 +332,9 @@ def test_bind_reports_a_long_claimed_identity_cut_as_the_cli_does():
     with pytest.raises(ValueError) as e:
         ap2.bind_dossiers(dossier(long), dossier(long))
     assert cut in str(e.value) and len(str(e.value)) < 1_000
+    # Bytes decide, as in Rust and Go: 40 "é" are 80 bytes, so they are cut.
+    rep = ap2.bind_dossiers(dossier("\u00e9" * 40), dossier(key))
+    assert rep["a"]["identity"] == "\u00e9" * 40 + "\u2026"
 
 
 def test_dispute_export_bundle(tmp_path):

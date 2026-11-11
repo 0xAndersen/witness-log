@@ -635,6 +635,14 @@ func revocationCutOff(revocations []Revocation, leaves []Leaf, checkpointTimesta
 }
 
 func short(hexKey string) string {
+	// A key from a dossier is untrusted text: anything but hex is quoted
+	// and bounded (echo), so a line break or a control character in it
+	// cannot reach a message raw.
+	for _, r := range hexKey {
+		if !('0' <= r && r <= '9' || 'a' <= r && r <= 'f' || 'A' <= r && r <= 'F') {
+			return echo(hexKey)
+		}
+	}
 	if len(hexKey) > 16 {
 		return hexKey[:16] + "…"
 	}

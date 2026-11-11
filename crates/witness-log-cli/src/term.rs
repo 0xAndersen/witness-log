@@ -30,17 +30,26 @@ pub fn draws(c: char) -> bool {
 }
 
 /// Whether a line, as GitHub Actions reads a job's log, is a workflow
-/// command (`::error::`, `::add-mask::`, `::stop-commands::`). This binary
-/// never prints one, so a line that looks like one came from an input.
+/// command (`::error::`, `::add-mask::`, `::stop-commands::`): it starts
+/// with `::` after any Unicode white space, as the runner trims it. This
+/// binary never prints one, so a line that looks like one came from an
+/// input.
 fn is_workflow_command(line: &str) -> bool {
     line.trim_start().starts_with("::")
 }
 
-/// `s` with every character that [`draws`] written as `\uXXXX`, and the
-/// first `:` of any line that would be a workflow command written as
-/// `\u003a`.
+/// The runner's older command form, `##[command]`, which it finds anywhere
+/// in a line.
+const LEGACY_COMMAND: &str = "##[";
+
+/// `s` with every character that [`draws`] written as `\uXXXX`, the first
+/// `:` of any line that would be a workflow command written as `\u003a`,
+/// and the second `#` of every `##[` written as `\u0023`.
 pub fn clean(s: &str) -> Cow<'_, str> {
-    if !s.chars().any(draws) && !s.split('\n').any(is_workflow_command) {
+    if !s.chars().any(draws)
+        && !s.split('\n').any(is_workflow_command)
+        && !s.contains(LEGACY_COMMAND)
+    {
         return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len() + 16);
@@ -59,6 +68,9 @@ pub fn clean(s: &str) -> Cow<'_, str> {
                 out.push(c);
             }
         }
+    }
+    if out.contains(LEGACY_COMMAND) {
+        out = out.replace(LEGACY_COMMAND, "#\\u0023[");
     }
     Cow::Owned(out)
 }
@@ -100,6 +112,16 @@ mod tests {
             "ok\n\\u003a:error::forged\n  \\u003a:add-mask::x\nfine :: here\n"
         );
         assert_eq!(clean("\u{2028}\u{2029}"), "\\u2028\\u2029");
+        // After any Unicode white space, as the runner trims it.
+        assert_eq!(
+            clean("\u{a0}\u{3000}::error::x"),
+            "\u{a0}\u{3000}\\u003a:error::x"
+        );
+        // The older form counts anywhere in a line.
+        assert_eq!(
+            clean("got \"##[error]forged\" and ##[set-output name=x;]y"),
+            "got \"#\\u0023[error]forged\" and #\\u0023[set-output name=x;]y"
+        );
     }
 
     #[test]

@@ -244,9 +244,16 @@ pub fn run(args: &[String]) -> ExitCode {
                 println!("{}", f.section);
                 last.clone_from(&f.section);
             }
-            println!("  {} {}", f.level.mark(), f.what);
+            // A finding quotes the directory and the witness (a name, an
+            // operator label, the software a witness reports); it stays on
+            // its own line, so neither can print a line of its own.
+            println!(
+                "  {} {}",
+                f.level.mark(),
+                witness_log_core::echo::one_line(&f.what)
+            );
             if let Some(fix) = &f.fix {
-                println!("      fix: {fix}");
+                println!("      fix: {}", witness_log_core::echo::one_line(fix));
             }
         }
         println!();
