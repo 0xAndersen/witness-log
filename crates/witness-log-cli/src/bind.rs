@@ -170,8 +170,13 @@ pub fn run_bind(path_a: &str, path_b: &str, json: bool) -> ExitCode {
     // What the output names an identity by: each dossier's claim, cut when
     // it is longer than a key (`reported_identity`).
     let (ra, rb) = (crate::reported_identity(ia), crate::reported_identity(ib));
+    // The same, on one line, for text a person reads.
+    let (ta, tb) = (
+        witness_log_core::echo::one_line(&ra),
+        witness_log_core::echo::one_line(&rb),
+    );
     if ia == ib {
-        eprintln!("both dossiers claim the same identity {ra}; `bind` is for two different agents (use `diff` for two copies of one log)");
+        eprintln!("both dossiers claim the same identity {ta}; `bind` is for two different agents (use `diff` for two copies of one log)");
         return ExitCode::from(exit::USAGE);
     }
 
@@ -268,7 +273,7 @@ pub fn run_bind(path_a: &str, path_b: &str, json: bool) -> ExitCode {
             .unwrap_or_default()
         );
     } else {
-        println!("witness-log bind\n  A: {ra}\n  B: {rb}\n");
+        println!("witness-log bind\n  A: {ta}\n  B: {tb}\n");
         for v in &bound {
             match v["kind"].as_str() {
                 Some("handoff") => println!(

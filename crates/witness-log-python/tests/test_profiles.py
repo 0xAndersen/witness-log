@@ -318,6 +318,22 @@ def test_bind_reports_a_received_handoff_nobody_sent(tmp_path):
 # -------------------------------------------------------------- dispute export
 
 
+def test_bind_reports_a_long_claimed_identity_cut_as_the_cli_does():
+    key = "aa" * 32
+    long = "ab" * 500_000
+    def dossier(identity):
+        return json.dumps({"identity_pubkey": identity, "leaves": [], "checkpoint": {
+            "sig_alg": "ed25519", "tree_size": 0, "root_hash": "00" * 32, "timestamp_ms": 0,
+            "signer_pubkey": identity, "signature": "00" * 64}})
+    rep = ap2.bind_dossiers(dossier(long), dossier(key))
+    cut = "ab" * 32 + "\u2026"
+    assert rep["a"]["identity"] == cut and rep["b"]["identity"] == key
+    assert len(json.dumps(rep)) < 10_000
+    with pytest.raises(ValueError) as e:
+        ap2.bind_dossiers(dossier(long), dossier(long))
+    assert cut in str(e.value) and len(str(e.value)) < 1_000
+
+
 def test_dispute_export_bundle(tmp_path):
     a, b, A, B = _full_flow(tmp_path)
     payloads = {

@@ -299,7 +299,75 @@ func parseVerifyArgs(args []string) (*verifyArgs, error) {
 	return a, nil
 }
 
+// terminalSafe writes what the verifier prints with every rune that would
+// draw on a terminal (C0 controls other than newline and tab, DEL, C1
+// controls, bidirectional marks, overrides and isolates) written as \uXXXX,
+// the same escape JSON uses, so --json output still parses to the same
+// value. The verifier prints text from files it did not write: a hostile
+// dossier's identity could otherwise erase the verdict line and print its
+// own. The Rust CLI does the same (crates/witness-log-cli/src/term.rs).
+type terminalSafe struct{ w io.Writer }
+
+func drawsOnTerminal(r rune) bool {
+	return (r < 0x20 && r != '\n' && r != '\t') ||
+		(r >= 0x7f && r <= 0x9f) ||
+		(r >= 0x202a && r <= 0x202e) ||
+		(r >= 0x2066 && r <= 0x2069) ||
+		r == 0x2028 || r == 0x2029 ||
+		r == 0x061c || r == 0x200e || r == 0x200f
+}
+
+// isWorkflowCommand: a line GitHub Actions would run as a workflow command
+// (::error::, ::add-mask::, ::stop-commands::). The verifier never prints
+// one, so a line that looks like one came from an input; its first ':' is
+// written as \u003a.
+func isWorkflowCommand(line string) bool {
+	return strings.HasPrefix(strings.TrimLeft(line, " \t"), "::")
+}
+
+func (t terminalSafe) Write(p []byte) (int, error) {
+	s := string(p)
+	lines := strings.Split(s, "\n")
+	clean := strings.IndexFunc(s, drawsOnTerminal) < 0
+	for _, l := range lines {
+		if isWorkflowCommand(l) {
+			clean = false
+		}
+	}
+	if clean {
+		return t.w.Write(p)
+	}
+	var b strings.Builder
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		neutralise := isWorkflowCommand(line)
+		for _, r := range line {
+			switch {
+			case drawsOnTerminal(r):
+				fmt.Fprintf(&b, "\\u%04x", r)
+			case r == ':' && neutralise:
+				b.WriteString("\\u003a")
+				neutralise = false
+			default:
+				b.WriteRune(r)
+			}
+		}
+	}
+	if _, err := io.WriteString(t.w, b.String()); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// oneLine: s with line breaks escaped, for an identity printed in text.
+func oneLine(s string) string {
+	return strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(s)
+}
+
 func run(args []string, stdout, stderr io.Writer) int {
+	stdout, stderr = terminalSafe{stdout}, terminalSafe{stderr}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprint(stdout, usage)
 		if len(args) == 0 {
@@ -547,7 +615,7 @@ func runBind(args []string, stdout, stderr io.Writer) int {
 		_ = enc.Encode(out)
 		return result.ExitCode()
 	}
-	fmt.Fprintf(stdout, "witness-log-verify bind\n  A: %s\n  B: %s\n\n", reportedIdentity(a.IdentityPubkey), reportedIdentity(b.IdentityPubkey))
+	fmt.Fprintf(stdout, "witness-log-verify bind\n  A: %s\n  B: %s\n\n", oneLine(reportedIdentity(a.IdentityPubkey)), oneLine(reportedIdentity(b.IdentityPubkey)))
 	for _, p := range result.Bound {
 		fmt.Fprintf(stdout, "✓ %s bound: A#%d ↔ B#%d  %s\n", p.Kind, p.ALeaf, p.BLeaf, p.Hash)
 	}

@@ -108,7 +108,9 @@ pub fn run_show(dossier_path: &str, origin: &str, opts: &ShowOptions) -> ExitCod
     };
 
     if opts.raw {
-        print!("{}", signed.as_deref().unwrap_or(&body));
+        // The note's bytes exactly, for a file or another tool: a signed
+        // note changed by one byte no longer verifies.
+        std::print!("{}", signed.as_deref().unwrap_or(&body));
         return ExitCode::from(EXIT_OK);
     }
 

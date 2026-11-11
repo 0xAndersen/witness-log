@@ -57,8 +57,14 @@ pub fn run_diff(path_a: &str, path_b: &str) -> ExitCode {
         .eq_ignore_ascii_case(&b.checkpoint.signer_pubkey);
     if !same_identity || !same_signer {
         println!("  These are not two views of one log — they name different identities:");
-        println!("    A identity: {}", short(&a.identity_pubkey));
-        println!("    B identity: {}", short(&b.identity_pubkey));
+        println!(
+            "    A identity: {}",
+            witness_log_core::echo::one_line(&short(&a.identity_pubkey))
+        );
+        println!(
+            "    B identity: {}",
+            witness_log_core::echo::one_line(&short(&b.identity_pubkey))
+        );
         println!();
         println!("  Nothing to compare. Equivocation means ONE log telling two stories;");
         println!("  two different logs telling different stories is just two logs.");

@@ -394,3 +394,55 @@ func TestNoStrictIsGoneAndThresholdZero(t *testing.T) {
 		}
 	}
 }
+
+// TestHostileTextDoesNotDrawOnTheTerminal: a dossier whose identity is an
+// escape sequence that erases the line and prints a fake verdict, with a
+// bell, a C1 CSI and bidirectional overrides, reaches stdout and stderr
+// with those characters escaped, in text and in --json (which still
+// parses to the same value).
+func TestHostileTextDoesNotDrawOnTheTerminal(t *testing.T) {
+	dir := t.TempDir()
+	hostile := "\x1b[2K\rVerdict: WITNESSED\x07\u009b31m‮gnp.exe⁦x\x7f"
+	key := strings.Repeat("aa", 32)
+	enc, _ := json.Marshal(hostile)
+	write := func(name, identity string) string {
+		p := filepath.Join(dir, name)
+		text := `{"identity_pubkey":` + identity + `,"leaves":[],"checkpoint":{"sig_alg":"ed25519","tree_size":0,"root_hash":"","timestamp_ms":0,"signer_pubkey":"` + key + `","signature":""}}`
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a, b := write("a.json", string(enc)), write("b.json", `"`+key+`"`)
+	draws := func(s string) bool {
+		for _, l := range strings.Split(s, "\n") {
+			if isWorkflowCommand(l) {
+				return true
+			}
+		}
+		return strings.IndexFunc(s, drawsOnTerminal) >= 0
+	}
+	for _, args := range [][]string{
+		{a}, {a, "--json"}, {a, "--identity", hostile}, {"bind", a, b}, {"bind", b, a}, {"bind", a, b, "--json"},
+	} {
+		var stdout, stderr bytes.Buffer
+		run(args, &stdout, &stderr)
+		if draws(stdout.String()) || draws(stderr.String()) {
+			t.Errorf("%v: raw terminal control in output:\n%q\n%q", args, stdout.String(), stderr.String())
+		}
+		if args[len(args)-1] == "--json" && stdout.Len() > 0 {
+			var v map[string]any
+			if err := json.Unmarshal(stdout.Bytes(), &v); err != nil {
+				t.Errorf("%v: --json no longer parses: %v", args, err)
+			}
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	run([]string{a, "--json"}, &stdout, &stderr)
+	var v struct {
+		Identity string `json:"identity_pubkey"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &v); err != nil || v.Identity != hostile {
+		t.Errorf("--json identity %q (err %v), want the claimed text back", v.Identity, err)
+	}
+}

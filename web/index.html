@@ -127,6 +127,9 @@
   th { text-align: left; color: var(--muted); font-weight: 400; font-family: var(--sans); font-size: 13px; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--rule-soft); white-space: nowrap; }
   td { padding: 6px 10px 6px 0; border-bottom: 1px solid var(--rule-soft); vertical-align: top; white-space: nowrap; }
   td.wrap { white-space: normal; min-width: 18ch; }
+  /* Text from the dossier cannot reorder what is around it: a right-to-left
+     override in an operator name or a failure message stays inside its cell. */
+  td, dd, .checks small, #bind-out, #disclose-out, option { unicode-bidi: isolate; }
   td .ok { color: var(--ok); } td .bad { color: var(--bad); } td .dim { color: var(--muted); }
   tr.invalid td { color: var(--bad); }
   .amber { color: var(--amber); }

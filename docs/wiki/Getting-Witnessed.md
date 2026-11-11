@@ -24,7 +24,9 @@ witness-log witness init ./w2 --name w2.example.net/witness --org "Example Org B
     --url http://127.0.0.1:7382 --compute oracle-cloud > w2.json
 witness-log witness serve ./w1 --listen 127.0.0.1:7381 --open-enrollment &
 witness-log witness serve ./w2 --listen 127.0.0.1:7382 --open-enrollment &
-sleep 1                                                 # let them start listening
+for port in 7381 7382; do                               # wait until both answer /health
+  for _ in $(seq 50); do curl -fsS "http://127.0.0.1:$port/health" >/dev/null 2>&1 && break; sleep 0.2; done
+done
 jq -s '{witnesses: .}' w1.json w2.json > trusted.json   # the directory a verifier trusts
 
 # a journal to witness: any witness-log journal works. From the CLI:
@@ -72,12 +74,11 @@ Three things in that output are worth knowing before you automate it:
   convenience for a demo. In a real gate the identity comes from *your*
   configuration, not from the file being checked; reading it out of the
   dossier only proves the dossier is consistent with itself.
-- **`--min 2` on `submit`** makes the command exit 1 when fewer than two
-  witnesses cosigned. The 0.3.6 default is `--min 1`, and a `--min` larger
-  than the number of witnesses in the directory can never be met (it exits
-  1 with the per-witness lines above and no further message). 0.4.0 plans
-  to default `--min` to a majority of the directory and to exit non-zero
-  on any 422.
+- **`--min 2` on `submit`** says how many witnesses must cosign; with
+  fewer, `submit` exits 20 (`--allow-partial` exits by the verdict
+  instead). Without it, `--min` is a majority of the directory (never
+  below 2). A witness's 422 refusal also exits 20, and a `--min` larger
+  than the directory can never be met.
 - **Operator labels print lowercased** (`example org a`): the verifier
   folds case and whitespace when it counts operators, so two spellings of
   one organisation are one operator. The registry, by contrast, requires

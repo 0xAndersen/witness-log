@@ -880,3 +880,25 @@ fn corpus_17_dossier_parsing() {
         run_verdict_case(&v, c, c["dossier_json"].as_str().unwrap());
     }
 }
+
+#[test]
+fn bind_reports_a_long_claimed_identity_cut_as_the_cli_does() {
+    let key = "aa".repeat(32);
+    let long = "ab".repeat(500_000);
+    let (a, b) = (dossier_with(&long, vec![]), dossier_with(&key, vec![]));
+    let out = bind_value(&a, &b).unwrap();
+    let cut = format!("{}\u{2026}", "ab".repeat(32));
+    assert_eq!(out["a"]["identity"], json!(cut));
+    assert_eq!(out["b"]["identity"], json!(key));
+    assert!(
+        out.to_string().len() < 10_000,
+        "{} bytes",
+        out.to_string().len()
+    );
+    let err = bind_value(&a, &a).unwrap_err();
+    assert!(
+        err.len() < 1_000 && err.contains(&cut),
+        "{} bytes",
+        err.len()
+    );
+}

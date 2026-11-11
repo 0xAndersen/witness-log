@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.7.1 — 2026-11-11
+
+A security release for anyone who runs `verify`, `bind` or `diff` on a
+dossier someone else handed them. No verdict, exit code, leaf encoding or
+wire format changes. Corpora are byte-identical, and Rust and Go agree on
+all 301 parity cases.
+
+### Hostile text no longer reaches the terminal or a CI log raw
+
+A test that puts terminal control into every string of a real dossier and
+directory, one at a time, found many places where the CLI printed it
+unescaped. The places were the identity in `verify`, `bind` and `diff`,
+every JSON parse error (serde quotes the refused string whole), operator
+labels from a directory, and values echoed from arguments. A counterparty's
+dossier could erase `verify`'s verdict line and print its own, reorder text
+with a right-to-left override (CVE-2021-42574), or, through a newline,
+start a line beginning with `::`. In a GitHub Actions log such a line is a
+workflow command (`::error::`, `::add-mask::`, `::stop-commands::`). Exit
+codes were always right; what a person or a CI log showed need not be.
+
+- **Rust CLI:** everything it prints goes through one function
+  (`crates/witness-log-cli/src/term.rs`). It replaces the standard print
+  macros, so no call site can miss it.
+  - C0 controls other than newline and tab, DEL, C1 controls, the line and
+    paragraph separators and the bidirectional marks, overrides and isolates
+    are written as `\uXXXX`. That is also JSON's escape, so `--json` output
+    still parses to the same values.
+  - A line that would start with `::` has its first colon written as
+    `\u003a`.
+  - `c2sp show --raw` still writes the note's exact bytes.
+  - A closed pipe ends output quietly instead of panicking.
+- **Go `witness-log-verify`:** the same rules, applied to everything it
+  writes.
+- **Library messages are one line.** `echo::bounded` now escapes line breaks,
+  controls and bidirectional characters, as `echo::quoted` already did. That
+  is the bounded form of a refused input that every binding returns. This
+  covers parse errors from Rust, Python and the browser engine.
+  `echo::one_line` and `echo::is_unsafe_in_one_line` are public.
+- **Browser verifier:** dossier text is isolated with `unicode-bidi:
+  isolate`, so an override cannot reorder the text around it. The page
+  already escaped HTML.
+- New test: `crates/witness-log-cli/tests/terminal_safety.rs` checks `verify`
+  (text, `--explain`, with a directory), `bind`, `diff`, `witness
+  verify-evidence`, `c2sp verify`, `doctor`, `directory build` and
+  `explain`. Go has `TestHostileTextDoesNotDrawOnTheTerminal`.
+
+### Also
+
+- wasm `bind_value` and Python `bind_dossiers` cut a claimed identity longer
+  than a key to 64 characters and "…", as the CLI and Go do. Before, a
+  hostile identity was copied whole into the result and the error message.
+  This was a known residual in 0.7.0.
+- Getting-Witnessed waits for both witnesses to answer `/health` instead of
+  sleeping one second. Its note on `submit --min` described 0.3.6 and now
+  describes the current behaviour: the default is a majority of the
+  directory (never below 2), and below `--min` the exit is 20.
+
+### Behaviour changes
+
+- Text and `--json` output escape the characters above as `\uXXXX`. A
+  `--json` consumer that parses the JSON sees the same values. One that
+  reads the raw bytes sees `\u202e` where a raw U+202E used to be.
+- Failure and parse-error messages that quote an input carry `\u{a}` and
+  similar where the input had a line break or a control character. Message
+  wording was never normative (SPEC.md §9.2).
+- Python `bind_dossiers` and wasm `bind_value` report a claimed identity
+  over 64 characters cut, with "…".
+
+### Packages
+
+- **crates** `witness-log-core`, `-network` and `-cli`: 0.7.1.
+- **PyPI** `witness-log`: 0.7.1.
+- **Go module** `clients/go/v0.7.1`.
+- **npm:** unchanged, still unpublished.
+
 ## 0.7.0 — 2026-10-25
 
 Ten improvements. An independent reviewer checked each one before it

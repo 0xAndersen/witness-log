@@ -292,6 +292,13 @@ class _Matching:
         return "; ".join(out)
 
 
+def _reported_identity(claimed: str) -> str:
+    """An identity a dossier claims, as ``bind`` reports it: whole when it is
+    at most 64 characters (a key, in hex, is 64), otherwise its first 64 and
+    "…". The CLI, Go and the browser engine report it the same way."""
+    return claimed if len(claimed) <= 64 else claimed[:64] + "\u2026"
+
+
 def bind_dossiers(dossier_a: Any, dossier_b: Any) -> Dict[str, Any]:
     """``witness-log bind`` in Python: the HandoffAttestations and
     AuthorizationEvents in A naming B are matched one to one against B's
@@ -307,12 +314,15 @@ def bind_dossiers(dossier_a: Any, dossier_b: Any) -> Dict[str, Any]:
     (that is ``diff``'s job)."""
     a, b = _load(dossier_a), _load(dossier_b)
     ia, ib = str(a["identity_pubkey"]), str(b["identity_pubkey"])
+    # What the result names an identity by: each dossier's claim, cut when it
+    # is longer than a key, as ``witness-log bind`` reports it.
+    ra, rb = _reported_identity(ia), _reported_identity(ib)
     if ia == ib:
-        raise ValueError(f"both dossiers claim the same identity {ia}; bind is for two different agents")
+        raise ValueError(f"both dossiers claim the same identity {ra}; bind is for two different agents")
     bound: List[Dict[str, Any]] = []
     failed: List[Dict[str, Any]] = []
 
-    for sender, sid, receiver, rid in ((a, ia, b, ib), (b, ib, a, ia)):
+    for sender, sid, sname, receiver, rid, rname in ((a, ia, ra, b, ib, rb), (b, ib, rb, a, ia, ra)):
         sent = [l for l in _names_other(sender["leaves"], rid, LEAF_HANDOFF) if l.get("handoff_direction") == "Sent"]
         recv = [l for l in _names_other(receiver["leaves"], sid, LEAF_HANDOFF) if l.get("handoff_direction") == "Received"]
 
@@ -321,14 +331,14 @@ def bind_dossiers(dossier_a: Any, dossier_b: Any) -> Dict[str, Any]:
 
         m = _Matching(sent, recv, check_handoff)
         for i, j in m.pairs:
-            bound.append({"kind": "handoff", "sender": sid, "sender_leaf": sent[i]["index"], "receiver": rid,
+            bound.append({"kind": "handoff", "sender": sname, "sender_leaf": sent[i]["index"], "receiver": rname,
                           "receiver_leaf": recv[j]["index"], "state_hash": sent[i].get("handoff_state_hash")})
         for i in m.left_over("left"):
-            failed.append({"kind": "handoff", "sender": sid, "sender_leaf": sent[i]["index"], "receiver": rid,
+            failed.append({"kind": "handoff", "sender": sname, "sender_leaf": sent[i]["index"], "receiver": rname,
                            "reason": m.why("left", i, ("sender", "receiver"),
                                            "receiver logged no HandoffAttestation naming this sender")})
         for j in m.left_over("right"):
-            failed.append({"kind": "handoff", "sender": sid, "receiver": rid, "receiver_leaf": recv[j]["index"],
+            failed.append({"kind": "handoff", "sender": sname, "receiver": rname, "receiver_leaf": recv[j]["index"],
                            "reason": m.why("right", j, ("sender", "receiver"),
                                            "sender logged no HandoffAttestation (Sent) naming this receiver")})
 
@@ -341,19 +351,19 @@ def bind_dossiers(dossier_a: Any, dossier_b: Any) -> Dict[str, Any]:
     m = _Matching(auth_a, auth_b, check_auth)
     for i, j in m.pairs:
         la, lb = auth_a[i], auth_b[j]
-        bound.append({"kind": "authorization", "a": ia, "a_leaf": la["index"], "a_event": _event_name(la.get("authorization_event_kind")),
-                      "b": ib, "b_leaf": lb["index"], "b_event": _event_name(lb.get("authorization_event_kind")),
+        bound.append({"kind": "authorization", "a": ra, "a_leaf": la["index"], "a_event": _event_name(la.get("authorization_event_kind")),
+                      "b": rb, "b_leaf": lb["index"], "b_event": _event_name(lb.get("authorization_event_kind")),
                       "scope_hash": la.get("authorization_scope_hash")})
     no_auth = "the other log has no AuthorizationEvent naming this agent"
     for i in m.left_over("left"):
-        failed.append({"kind": "authorization", "a": ia, "a_leaf": auth_a[i]["index"], "b": ib,
+        failed.append({"kind": "authorization", "a": ra, "a_leaf": auth_a[i]["index"], "b": rb,
                        "reason": m.why("left", i, ("a", "b"), no_auth)})
     for j in m.left_over("right"):
-        failed.append({"kind": "authorization", "a": ia, "b": ib, "b_leaf": auth_b[j]["index"],
+        failed.append({"kind": "authorization", "a": ra, "b": rb, "b_leaf": auth_b[j]["index"],
                        "reason": m.why("right", j, ("a", "b"), no_auth)})
 
     code = EXIT_MISMATCH if failed else (EXIT_NO_CROSS_LOG_LEAVES if not bound else EXIT_BOUND)
-    return {"a": {"identity": ia}, "b": {"identity": ib}, "bound": bound, "failed": failed, "exit": code}
+    return {"a": {"identity": ra}, "b": {"identity": rb}, "bound": bound, "failed": failed, "exit": code}
 
 
 def _anchor_checks(leaves: Sequence[Mapping[str, Any]], want_mandate_hash: Optional[str]) -> Dict[str, Any]:

@@ -489,16 +489,21 @@ pub fn bind_value(a_json: &str, b_json: &str) -> Result<Value, String> {
     let a = Dossier::from_json(a_json).map_err(|e| format!("a: not a dossier: {e}"))?;
     let b = Dossier::from_json(b_json).map_err(|e| format!("b: not a dossier: {e}"))?;
     let (ia, ib) = (a.identity_pubkey.as_str(), b.identity_pubkey.as_str());
+    // What the result names an identity by: each dossier's claim, cut when
+    // it is longer than a key, as `witness-log bind` reports it.
+    let (ra, rb) = (reported_identity(ia), reported_identity(ib));
     if ia == ib {
         return Err(format!(
-            "both dossiers claim the same identity {ia}; bind is for two different agents"
+            "both dossiers claim the same identity {ra}; bind is for two different agents"
         ));
     }
     let mut bound = Vec::new();
     let mut failed = Vec::new();
 
     let h = LeafType::HandoffAttestation.tag();
-    for (sender, sender_id, receiver, receiver_id) in [(&a, ia, &b, ib), (&b, ib, &a, ia)] {
+    for (sender, sender_id, sender_name, receiver, receiver_id, receiver_name) in
+        [(&a, ia, &ra, &b, ib, &rb), (&b, ib, &rb, &a, ia, &ra)]
+    {
         let sent: Vec<&Leaf> = names_other(&sender.leaves, receiver_id, h)
             .into_iter()
             .filter(|l| l.handoff_direction == Some(HandoffDirection::Sent))
@@ -511,23 +516,23 @@ pub fn bind_value(a_json: &str, b_json: &str) -> Result<Value, String> {
         let m = match_one_to_one(&sent, &recv, &check);
         for (s, r) in m.pairs(&sent, &recv) {
             bound.push(json!({
-                "kind": "handoff", "sender": sender_id, "sender_leaf": s.index,
-                "receiver": receiver_id, "receiver_leaf": r.index,
+                "kind": "handoff", "sender": sender_name, "sender_leaf": s.index,
+                "receiver": receiver_name, "receiver_leaf": r.index,
                 "state_hash": s.handoff_state_hash,
             }));
         }
         let names = ("sender", "receiver");
         for s in unbound(&sent, &m.left_partner) {
             failed.push(json!({
-                "kind": "handoff", "sender": sender_id, "sender_leaf": s.index,
-                "receiver": receiver_id,
+                "kind": "handoff", "sender": sender_name, "sender_leaf": s.index,
+                "receiver": receiver_name,
                 "reason": m.why(s, false, &sent, &recv, &check, names,
                     "receiver logged no HandoffAttestation naming this sender"),
             }));
         }
         for r in unbound(&recv, &m.right_partner) {
             failed.push(json!({
-                "kind": "handoff", "sender": sender_id, "receiver": receiver_id,
+                "kind": "handoff", "sender": sender_name, "receiver": receiver_name,
                 "receiver_leaf": r.index,
                 "reason": m.why(r, true, &sent, &recv, &check, names,
                     "sender logged no HandoffAttestation (Sent) naming this receiver"),
@@ -542,22 +547,22 @@ pub fn bind_value(a_json: &str, b_json: &str) -> Result<Value, String> {
     let m = match_one_to_one(&auth_a, &auth_b, &check);
     for (la, lb) in m.pairs(&auth_a, &auth_b) {
         bound.push(json!({
-            "kind": "authorization", "a": ia, "a_leaf": la.index,
+            "kind": "authorization", "a": ra, "a_leaf": la.index,
             "a_event": event_name(la.authorization_event_kind),
-            "b": ib, "b_leaf": lb.index, "b_event": event_name(lb.authorization_event_kind),
+            "b": rb, "b_leaf": lb.index, "b_event": event_name(lb.authorization_event_kind),
             "scope_hash": la.authorization_scope_hash,
         }));
     }
     const NO_AUTH: &str = "the other log has no AuthorizationEvent naming this agent";
     for la in unbound(&auth_a, &m.left_partner) {
         failed.push(json!({
-            "kind": "authorization", "a": ia, "a_leaf": la.index, "b": ib,
+            "kind": "authorization", "a": ra, "a_leaf": la.index, "b": rb,
             "reason": m.why(la, false, &auth_a, &auth_b, &check, ("a", "b"), NO_AUTH),
         }));
     }
     for lb in unbound(&auth_b, &m.right_partner) {
         failed.push(json!({
-            "kind": "authorization", "a": ia, "b": ib, "b_leaf": lb.index,
+            "kind": "authorization", "a": ra, "b": rb, "b_leaf": lb.index,
             "reason": m.why(lb, true, &auth_a, &auth_b, &check, ("a", "b"), NO_AUTH),
         }));
     }
@@ -570,9 +575,21 @@ pub fn bind_value(a_json: &str, b_json: &str) -> Result<Value, String> {
         0
     };
     Ok(json!({
-        "a": {"identity": ia}, "b": {"identity": ib},
+        "a": {"identity": ra}, "b": {"identity": rb},
         "bound": bound, "failed": failed, "exit": exit,
     }))
+}
+
+/// An identity a dossier claims, as `bind` reports it: whole when it is at
+/// most 64 bytes (a key, in hex, is 64), otherwise its first 64
+/// characters and "…". The CLI, Go and Python report it the same way.
+fn reported_identity(claimed: &str) -> String {
+    const KEY_HEX: usize = 64;
+    if claimed.len() <= KEY_HEX {
+        return claimed.to_string();
+    }
+    let cut: String = claimed.chars().take(KEY_HEX).collect();
+    format!("{cut}\u{2026}")
 }
 
 fn to_js(v: Value) -> Result<JsValue, JsValue> {

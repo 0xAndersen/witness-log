@@ -6,6 +6,39 @@
 //! it. See README.md for the dossier format and a worked example, and
 //! THREAT_MODEL.md for what each check does and doesn't prove.
 
+// Every message this binary prints goes through `term`, which escapes the
+// characters that would draw on a terminal (see term.rs). These shadow the
+// standard macros for this file and every module declared below it.
+macro_rules! println {
+    () => {
+        $crate::term::out("\n")
+    };
+    ($($arg:tt)*) => {
+        $crate::term::out(&::std::format!("{}\n", ::std::format_args!($($arg)*)))
+    };
+}
+macro_rules! print {
+    ($($arg:tt)*) => {
+        $crate::term::out(&::std::format!($($arg)*))
+    };
+}
+macro_rules! eprintln {
+    () => {
+        $crate::term::err("\n")
+    };
+    ($($arg:tt)*) => {
+        $crate::term::err(&::std::format!("{}\n", ::std::format_args!($($arg)*)))
+    };
+}
+#[allow(unused_macros)] // kept so a future eprint! goes through `term` too
+macro_rules! eprint {
+    ($($arg:tt)*) => {
+        $crate::term::err(&::std::format!($($arg)*))
+    };
+}
+
+mod term;
+
 use std::env;
 use std::fs;
 use std::process::ExitCode;
@@ -1432,7 +1465,10 @@ fn render_text(
     trusted_directory: Option<&WitnessDirectory>,
 ) {
     println!("WitnessLog dossier verification");
-    println!("  identity: {}", short(&dossier.identity_pubkey));
+    println!(
+        "  identity: {}",
+        witness_log_core::echo::one_line(&short(&dossier.identity_pubkey))
+    );
     println!("  claimed tree size: {}", report.claimed_tree_size);
     println!();
 
