@@ -53,7 +53,7 @@ func VerifyDisclosure(leaf *Leaf, payload []byte, salt []byte) error {
 	copy(s[:], salt)
 	got := PayloadHash(payload, s, leaf.Index)
 	if hex.EncodeToString(got[:]) != leaf.PayloadHash {
-		return fmt.Errorf("%w (leaf %d: committed %s, recomputed %s)", ErrDisclosureMismatch, leaf.Index, short(leaf.PayloadHash), hex.EncodeToString(got[:]))
+		return fmt.Errorf("%w (leaf %d: committed %s, recomputed %s)", ErrDisclosureMismatch, leaf.Index, hexOrEcho(leaf.PayloadHash), hex.EncodeToString(got[:]))
 	}
 	return nil
 }

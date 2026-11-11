@@ -73,6 +73,11 @@ codes were always right; what a person or a CI log showed need not be.
   describes the current behaviour: the default is a majority of the
   directory (never below 2), and below `--min` the exit is 20.
 
+Known and left as is: a command-line argument that itself contains a line
+break (a path or flag typed as `$'--x\nFAKE'`) can still put text on a
+line of its own in a usage error. A workflow command from it is
+neutralised like any other. Arguments are the operator's own input.
+
 ### Behaviour changes
 
 - Text and `--json` output escape the characters above as `\uXXXX`. A
