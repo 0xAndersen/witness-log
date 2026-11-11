@@ -66,7 +66,7 @@ From a clone of this repository, with
 explains each step):
 
 ```sh
-git checkout v0.7.0            # a release tag (v0.7.0 or newer), not main
+git checkout v0.7.1            # a release tag (v0.7.1 or newer), not main
 cp deploy/fly/fly.toml fly.toml
 fly launch --copy-config --no-deploy --name yourorg-witness --region fra
 fly volumes create witness_state --size 1 --region fra
@@ -230,7 +230,7 @@ that name instead:
 ### 3. Binary and systemd
 
 ```sh
-VER=v0.7.0
+VER=v0.7.1
 curl -fsSLO https://github.com/0xAndersen/witness-log/releases/download/$VER/witness-log-$VER-x86_64-unknown-linux-gnu.tar.gz
 curl -fsSLO https://github.com/0xAndersen/witness-log/releases/download/$VER/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS

@@ -2,7 +2,7 @@
 //!
 //! The CLI prints text taken from files it did not write: a counterparty's
 //! dossier, a directory built from registry pull requests, a witness's
-//! response, a serde error quoting one of them. Through 0.7.0 that text
+//! response, a serde error quoting one of them. Through 0.6.1 (the last release before this fix) that text
 //! reached the terminal as it came, so a dossier whose `identity_pubkey`
 //! was an escape sequence could erase `verify`'s verdict line and print
 //! its own, and a right-to-left override could reorder what a person

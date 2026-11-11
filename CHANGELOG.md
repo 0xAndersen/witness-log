@@ -94,12 +94,18 @@ neutralised like any other. Arguments are the operator's own input.
 
 ### Packages
 
+0.7.1 is the first release since 0.6.1, so it also carries everything
+under 0.7.0 below.
+
 - **crates** `witness-log-core`, `-network` and `-cli`: 0.7.1.
 - **PyPI** `witness-log`: 0.7.1.
 - **Go module** `clients/go/v0.7.1`.
 - **npm:** unchanged, still unpublished.
 
-## 0.7.0 — 2026-10-25
+## 0.7.0 — 2026-10-25 (not published on its own)
+
+Prepared and tested but never released; everything below first ships in
+0.7.1, together with that release's security fixes.
 
 Ten improvements. An independent reviewer checked each one before it
 landed, and everything the reviews found is fixed in this release. A final
