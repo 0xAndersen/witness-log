@@ -40,11 +40,11 @@ jobs:
           set -euo pipefail
           docker logout ghcr.io >/dev/null 2>&1 || true
           docker pull ghcr.io/0xandersen/witness-log:latest
-          docker run -d --name w -p 7380:7380 -e WITNESS_ORG="Public Pull Check" ghcr.io/0xandersen/witness-log:latest
+          docker run -d --name wl-public-check -p 7380:7380 -e WITNESS_ORG="Public Pull Check" ghcr.io/0xandersen/witness-log:latest
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:7380/health >/dev/null 2>&1; then echo "healthy"; exit 0; fi
             sleep 1
           done
-          docker logs w | tail -20
+          docker logs wl-public-check | tail -20
           echo "::error::the container did not answer /health within 30 s"
           exit 1
