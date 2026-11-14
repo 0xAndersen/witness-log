@@ -6,7 +6,7 @@
 //!
 //! | method | path       | body                                  |
 //! |--------|------------|---------------------------------------|
-//! | POST   | /append    | `{"kind":"intent|result|memory","payload":<string or JSON>,"outcome":"ok|error"?}` |
+//! | POST   | /append    | `{"kind":"intent\|result\|memory","payload":<string or JSON>,"outcome":"ok\|error"?}` |
 //! | POST   | /forget    | `{"index":N}`                         |
 //! | POST   | /submit    | `{"directory_path":"..."?,"want":N?,"min":N?}` |
 //! | GET    | /dossier   | the current dossier (witnessed if the head is unchanged since the last submit) |
