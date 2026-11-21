@@ -313,7 +313,7 @@ Once `GET /` answers from the internet:
 - **A place in the Founding operators list** in
   [`GOVERNANCE.md`](https://github.com/0xAndersen/witness-log/blob/main/GOVERNANCE.md#founding-operators),
   in registration order.
-- **A line on the status page**, probed every 10 minutes, with uptime over
+- **A line on the status page**, probed every hour, with uptime over
   24 hours and 7 days and the counters your witness publishes:
   [STATUS.md](https://github.com/0xAndersen/witness-log/blob/status/STATUS.md)
   ([JSON](https://raw.githubusercontent.com/0xAndersen/witness-log/status/status.json)).

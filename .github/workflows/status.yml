@@ -1,6 +1,6 @@
 name: status
 
-# Every 10 minutes: probe every witness in registry/witnesses/ and publish
+# Once an hour: probe every witness in registry/witnesses/ and publish
 # STATUS.md, status.json and history.jsonl to the orphan branch `status`.
 # The branch is rewritten as a single commit on every run (force push), so
 # it never grows beyond one copy of three small files; history.jsonl keeps
@@ -15,7 +15,10 @@ name: status
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    # Hourly, not more often: GitHub's Actions terms bar load that is
+    # disproportionate to the benefit. While the registry is empty the
+    # job checks that and stops, with no probe and no push.
+    - cron: "23 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -35,7 +38,16 @@ jobs:
           ref: main
           path: src
           persist-credentials: false
+      - name: anything to probe?
+        id: registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          n=$(find src/registry/witnesses -maxdepth 1 -name '*.json' | wc -l)
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          echo "registered witnesses: $n"
       - name: previous history
+        if: steps.registry.outputs.count != '0'
         shell: bash
         run: |
           set -euo pipefail
@@ -46,8 +58,10 @@ jobs:
           fi
           echo "previous samples: $(wc -l < ../out/history.jsonl 2>/dev/null || echo 0)"
       - name: probe
+        if: steps.registry.outputs.count != '0'
         run: python3 src/registry/status.py --registry-dir src/registry/witnesses --out-dir out --timeout 8 --keep-days 7
       - name: publish to the status branch
+        if: steps.registry.outputs.count != '0'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -67,4 +81,5 @@ jobs:
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
             git push -q --force "https://github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/status
       - name: summary
+        if: steps.registry.outputs.count != '0'
         run: cat out/STATUS.md >> "$GITHUB_STEP_SUMMARY"

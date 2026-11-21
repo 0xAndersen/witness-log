@@ -14,7 +14,7 @@ witness answered /health with `ok` AND served the public key its registry
 entry names. Nothing here is estimated: every number is a count over
 history.jsonl, which is published next to the page.
 
-Stdlib only. The `status` workflow runs this every 10 minutes and
+Stdlib only. The `status` workflow runs this once an hour and
 force-pushes the three files to the orphan branch `status`:
 
   https://github.com/0xAndersen/witness-log/blob/status/STATUS.md
@@ -150,7 +150,7 @@ def md_cell(v) -> str:
 
 def hkey(entry: dict) -> str:
     """History key: the first 64 bits of the public key keeps history.jsonl
-    small (7 days x 144 probes x N witnesses) and is unambiguous in a registry
+    small (7 days x 168 hourly probes x N witnesses) and is unambiguous in a registry
     validate.py keeps free of duplicate keys."""
     return str(entry["pubkey"]).lower()[:16]
 

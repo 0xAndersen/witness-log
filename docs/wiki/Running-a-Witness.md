@@ -94,6 +94,6 @@ and cross-checks the key against your URL. See
 
 ## Status
 
-Every registered witness is probed every 10 minutes:
+Every registered witness is probed once an hour:
 [STATUS.md](https://github.com/0xAndersen/witness-log/blob/status/STATUS.md),
 [status.json](https://raw.githubusercontent.com/0xAndersen/witness-log/status/status.json).

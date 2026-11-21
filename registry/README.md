@@ -103,7 +103,7 @@ network's first real milestone.
 
 `registry/status.py` probes every entry here (`GET /` and `GET /health`,
 and checks the served key against the entry) and keeps 7 days of samples.
-The `status` workflow runs it every 10 minutes and publishes the result to
+The `status` workflow runs it once an hour and publishes the result to
 the orphan branch `status` (never to main):
 
 - page: <https://github.com/0xAndersen/witness-log/blob/status/STATUS.md>
