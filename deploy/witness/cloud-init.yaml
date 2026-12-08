@@ -77,12 +77,14 @@ write_files:
       set -euo pipefail
       . /etc/witness-log/env
       WL_REF="${WL_REF:-v0.7.2}"
-      # SHA-256 of deploy/witness/witness-log-witness.service at WL_REF. A
+      # SHA-256 of deploy/witness/witness-log-witness.service at WL_REF (not
+      # of the file in this commit: WL_VERSION and WL_REF name the same,
+      # already published release, and its unit matches its binary). A
       # tag can be moved by anyone with write access, so the unit (which
       # systemd runs as root) is checked against this pin as well; CI fails
       # if the pin and the file drift. Set it in /etc/witness-log/env only
       # if you pin a WL_REF whose unit differs.
-      UNIT_SHA256="${UNIT_SHA256:-3c8ebb697c61e0713f1ff6af51acd1e58bdcaa7da72b122be727f4fa289f5de9}"
+      UNIT_SHA256="${UNIT_SHA256:-0bac8963f2b24d1a365b58e1f0552f12b8043e9a4b24cebbf1fe10d63ce269f9}"
       CADDY_VERSION="${CADDY_VERSION:-2.11.7}"
       CADDY_SUMS_SHA256="${CADDY_SUMS_SHA256:-}"
       REPO=0xAndersen/witness-log

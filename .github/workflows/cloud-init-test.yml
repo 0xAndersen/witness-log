@@ -120,6 +120,10 @@ jobs:
                        ("HOST", "witness-ci.invalid"), ("WL_VERSION", tag), ("WL_SUMS_SHA256", sums),
                        ("WL_REF", sha)]:
               s = setvar(s, k, v)
+          import hashlib
+          unit = hashlib.sha256(open("deploy/witness/witness-log-witness.service", "rb").read()).hexdigest()
+          s, n = re.subn(rf'^(\s*)WL_REF="{sha}"', lambda m: f'{m.group(0)}\n{m.group(1)}UNIT_SHA256="{unit}"', s, count=1, flags=re.M)
+          assert n == 1, "UNIT_SHA256"
           s += f"\nssh_authorized_keys:\n  - {pub}\n"
           open("user-data", "w").write(s)
           EOF

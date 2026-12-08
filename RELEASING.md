@@ -83,10 +83,10 @@ release refuses; it needs a draft-then-publish release step first.
    default) and `VER=` in `deploy/witness/AGENT_OPERATOR.md` and
    `docs/wiki/Operator-Onboarding.md`, plus the image tag in the operator
    docs; `grep -rn 'v0\.[0-9]*\.[0-9]' deploy docs/wiki/Operator-Onboarding.md`
-   finds them. If `deploy/witness/witness-log-witness.service` changed, CI
-   names the new `UNIT_SHA256` for `cloud-init.yaml` and the two guides.
-   (`WL_VERSION` and `WL_SUMS_SHA256` are bumped after the release, step
-   7.) Bump the npm packages when their code changed
+   finds them, except cloud-init's pins (step 7). If
+   `deploy/witness/witness-log-witness.service` changed, CI names the new
+   `UNIT_SHA256` for the two guides. (`cloud-init.yaml` keeps installing
+   the previous release, binary and unit together, until step 7.) Bump the npm packages when their code changed
    (`clients/*/package.json`, the node platform packages under
    `clients/node/npm/`, the inter-package ranges and the
    create-witness-log templates), then `npm install --package-lock-only`
@@ -136,8 +136,12 @@ release refuses; it needs a draft-then-publish release step first.
    demo`, and `pip install witness-log && python -c "import witness_log"`.
    Run *action-test* and *cloud-init-test* (`-f version=vX.Y.Z`).
 7. **Bump the cloud-init release pin** in a follow-up commit on `main`:
-   in `deploy/witness/cloud-init.yaml`, `WL_VERSION="vX.Y.Z"` and
-   `WL_SUMS_SHA256` = the SHA-256 of the new release's `SHA256SUMS`. Take
+   in `deploy/witness/cloud-init.yaml`, `WL_VERSION="vX.Y.Z"`,
+   `WL_REF="vX.Y.Z"` (the unit comes from the same release as the binary),
+   `UNIT_SHA256` = the SHA-256 of `deploy/witness/witness-log-witness.service`
+   at that tag, and `WL_SUMS_SHA256` = the SHA-256 of the new release's
+   `SHA256SUMS`. A release's own commit cannot pin its own checksums, so
+   cloud-init always installs a release that is already published. Take
    the value after checking its provenance (SECURITY.md, "Verifying a
    release"), then `sha256sum SHA256SUMS`; or push the version bump alone
    and copy the value from the failing *deploy-configs* job, which checks

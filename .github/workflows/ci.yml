@@ -127,13 +127,23 @@ jobs:
           cargo run -p witness-log-network --example generate_parsing_corpus
       - name: The systemd unit cloud-init and the operator guides install matches its pinned SHA-256
         run: |
-          pin=$(grep -o 'UNIT_SHA256:-[0-9a-f]\{64\}' deploy/witness/cloud-init.yaml | cut -d- -f2)
-          actual=$(sha256sum deploy/witness/witness-log-witness.service | cut -d' ' -f1)
-          if [ "$pin" != "$actual" ]; then
-            echo "::error::deploy/witness/witness-log-witness.service changed: update UNIT_SHA256 in cloud-init.yaml to $actual"
+          set -euo pipefail
+          f=deploy/witness/cloud-init.yaml
+          val() { sed -n "s/^ *$1=\"\([^\"]*\)\".*/\1/p" "$f" | head -1; }
+          ref=$(val WL_REF); ver=$(val WL_VERSION)
+          [[ "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error file=$f::WL_REF '$ref' is not a release tag"; exit 1; }
+          # The binary and the unit come from one published release.
+          [ "$ref" = "$ver" ] || { echo "::error file=$f::WL_REF ($ref) and WL_VERSION ($ver) must name the same release"; exit 1; }
+          git fetch -q --depth=1 origin "refs/tags/$ref:refs/tags/$ref"
+          pin=$(grep -o 'UNIT_SHA256:-[0-9a-f]\{64\}' "$f" | cut -d- -f2)
+          at_ref=$(git show "$ref:deploy/witness/witness-log-witness.service" | sha256sum | cut -d' ' -f1)
+          if [ "$pin" != "$at_ref" ]; then
+            echo "::error file=$f::UNIT_SHA256 is $pin; the unit at $ref hashes to $at_ref"
             exit 1
           fi
-          # The guides publish the same hash next to the command that fetches the unit.
+          actual=$(sha256sum deploy/witness/witness-log-witness.service | cut -d' ' -f1)
+          # The guides fetch the unit at the release they name (this commit's unit,
+          # once released) and publish its hash next to the command.
           for f in deploy/witness/AGENT_OPERATOR.md docs/wiki/Operator-Onboarding.md; do
             shown=$(grep -o 'UNIT_SHA256=[0-9a-f]\{64\}' "$f" | cut -d= -f2 | sort -u)
             if [ "$shown" != "$actual" ]; then
