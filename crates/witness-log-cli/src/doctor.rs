@@ -470,23 +470,22 @@ fn check_lock(r: &mut Report, journal: &str) {
     let Ok(holder) = std::fs::read_to_string(&lock) else {
         return;
     };
-    let pid = holder.trim().to_string();
-    #[cfg(target_os = "linux")]
-    {
-        if !pid.is_empty() && Path::new(&format!("/proc/{pid}")).exists() {
-            r.info(format!("open in process {pid} (it holds {lock})"));
-        } else {
-            r.warn(
-                format!("{lock} is left from process {pid}, which is no longer running"),
-                "nothing: the next open takes a dead process's lock over on Linux",
-            );
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    r.warn(
-        format!("{lock} exists (process {pid}): the journal is open elsewhere, or a crash left it"),
-        format!("if no process has the journal open, delete {lock}"),
-    );
+    // `<pid> <token>` since 0.7.3, the PID alone before. The file is held
+    // with an OS lock while the journal is open, so a file left by a crash
+    // is taken over by the next open on any platform; whether it is held
+    // now is not probed here (probing takes the lock for a moment, and a
+    // process opening the journal at that moment would be refused).
+    let pid = holder
+        .split_whitespace()
+        .next()
+        .filter(|w| w.len() <= 20 && w.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or("?")
+        .to_string();
+    r.info(format!(
+        "{lock} names process {pid}: the journal is open there (perhaps in another \
+         container, where that PID means nothing here), or a crash left the file, which the \
+         next open takes over"
+    ));
 }
 
 // --------------------------------------------------------------- directory

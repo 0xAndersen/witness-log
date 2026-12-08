@@ -265,13 +265,24 @@ fn atomic_write_mode(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()>
     Ok(())
 }
 
+/// Read a 32-byte hex seed file (`witness.key`, `fleet.key`). The file's
+/// text, the decoded bytes and the seed are all wiped when dropped; only
+/// the `SigningKey` built from the result (which wipes itself) remains.
+pub(crate) fn read_seed_file(p: &Path) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
+    use zeroize::Zeroizing;
+    let text = Zeroizing::new(fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?);
+    let bad = || format!("{}: not a 32-byte hex seed", p.display());
+    let bytes = Zeroizing::new(hex::decode(text.trim()).map_err(|_| bad())?);
+    if bytes.len() != 32 {
+        return Err(bad());
+    }
+    let mut seed = Zeroizing::new([0u8; 32]);
+    seed.copy_from_slice(&bytes);
+    Ok(seed)
+}
+
 fn load_key(dir: &Path) -> Result<SigningKey, String> {
-    let p = dir.join("witness.key");
-    let s = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let seed: [u8; 32] = hex::decode(s.trim())
-        .ok()
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| format!("{}: not a 32-byte hex seed", p.display()))?;
+    let seed = read_seed_file(&dir.join("witness.key"))?;
     Ok(SigningKey::from_bytes(&seed))
 }
 
@@ -409,6 +420,41 @@ fn cmd_add_log(args: &[String]) -> ExitCode {
     if vk.name != **origin {
         return usage_err("witness add-log: vkey name must equal the origin");
     }
+    // A canonical origin names its own key: a record holding any other
+    // key would refuse every checkpoint the log signs (403), and open
+    // enrollment never replaces an existing record.
+    if let Some(named) = witness_log_core::c2sp::identity_from_canonical_origin(origin) {
+        let expected = VerifierKey::for_ed25519(origin, &named);
+        if vk != expected {
+            eprintln!(
+                "witness add-log: {origin} is a canonical origin, so it names its own key \
+                 ({}), and the vkey given is not that key's. Refusing to record it: this \
+                 witness would refuse every checkpoint the log signs. The vkey for this \
+                 origin is:\n  {}",
+                hex::encode(named.to_bytes()),
+                expected.encode()
+            );
+            return ExitCode::from(2);
+        }
+    }
+    if !dir.join("witness.key").exists() {
+        return usage_err("witness add-log: <dir> is not an initialised witness");
+    }
+    // The witness's lock, as `serve` takes it: a running witness can
+    // enroll this origin itself (open enrollment) between the check below
+    // and the write, and the write would replace that record with size 0,
+    // a rollback.
+    let _lock = match acquire_lock(&dir) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!(
+                "witness add-log: {e}\n  add-log writes the witness's state: stop `witness \
+                 serve` for {}, add the log, then start it again.",
+                dir.display()
+            );
+            return ExitCode::from(1);
+        }
+    };
     let path = record_path(&dir, origin);
     if path.exists() {
         eprintln!("{origin}: already witnessed; refusing to reset its state (that would allow a rollback)");
@@ -419,17 +465,9 @@ fn cmd_add_log(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     let k = KnownLog::new(origin, vk);
-    if !dir.join("witness.key").exists() {
-        return usage_err("witness add-log: <dir> is not an initialised witness");
-    }
     match persist_record(&dir, &k) {
         Ok(()) => {
-            // `serve` reads records on demand, so a running witness picks
-            // this up on the first request for the origin. Its `GET /` log
-            // count includes it from the next start.
-            eprintln!(
-                "added {origin}; a running witness reads it on the next request for this log"
-            );
+            eprintln!("added {origin}; the witness serves it from its next start");
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -441,29 +479,24 @@ fn cmd_add_log(args: &[String]) -> ExitCode {
 
 // ----------------------------------------------------------------- serve
 
-pub(crate) struct Lock(PathBuf);
+/// A state directory's lock file, held with an OS lock for the life of the
+/// process ([`witness_log_core::lockfile`]): the kernel releases it however
+/// the process ends, so a lock file nobody holds was left by a process that
+/// is gone, and one that is held belongs to a running process whatever PID
+/// it names (in a container every witness is PID 1).
+pub(crate) struct Lock(witness_log_core::lockfile::LockFile);
 impl Lock {
-    /// True while the lock file still names this process. Checked before
-    /// every cosignature: if a racing process removed and replaced our
-    /// lock (two restarts after a crash), we find out before signing
+    /// True while the lock file still carries this process's random token.
+    /// Checked before every cosignature: if the file was deleted and
+    /// another process took the directory, we find out before signing
     /// anything, not after two witnesses diverged.
     pub(crate) fn still_ours(&self) -> bool {
-        fs::read_to_string(&self.0)
-            .map(|s| s.trim() == std::process::id().to_string())
-            .unwrap_or(false)
+        self.0.still_ours()
     }
-}
-impl Lock {
-    /// Remove the lock file if it is still ours. Idempotent.
+    /// Remove the lock file if it is still ours. Idempotent; the OS lock
+    /// goes when the process exits.
     pub(crate) fn release(&self) {
-        if self.still_ours() {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-}
-impl Drop for Lock {
-    fn drop(&mut self) {
-        self.release();
+        self.0.release();
     }
 }
 
@@ -508,117 +541,56 @@ pub(crate) fn on_stop_signal(stop: impl FnOnce(i32) + Send + 'static) {
     }
 }
 
-/// Whether `pid` names a running process: `Some(false)` only when we are
-/// sure it does not. PID reuse can make a dead holder look alive, which
-/// fails safe (the operator removes the lock); the reverse cannot happen.
-fn process_alive(pid: &str) -> Option<bool> {
-    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Some(Path::new(&format!("/proc/{pid}")).exists())
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        let out = std::process::Command::new("kill")
-            .args(["-0", pid])
-            .output()
-            .ok()?;
-        if out.status.success() {
-            return Some(true);
-        }
-        let err = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
-        // EPERM means it exists but belongs to someone else: alive.
-        if err.contains("no such process") {
-            Some(false)
-        } else {
-            Some(true)
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
-}
-
-fn acquire_lock(dir: &Path) -> Result<Lock, String> {
+pub(crate) fn acquire_lock(dir: &Path) -> Result<Lock, String> {
     acquire_lock_at(
         &dir.join("witness.lock"),
-        "witness",
         "Two witnesses on one state directory could cosign two forks.",
     )
 }
 
-/// Take the lock file `p` for this process. `what` names the process kind
-/// ("witness") and `why` says what two holders could do, for the messages.
-pub(crate) fn acquire_lock_at(p: &Path, what: &str, why: &str) -> Result<Lock, String> {
-    let p = p.to_path_buf();
+/// Take the lock file `p` for this process, for as long as it runs. `why`
+/// says what two holders could do, for the refusal.
+///
+/// Through 0.7.2 the file held only a PID, and a lock naming this
+/// process's own PID was taken for a leftover: in containers, where every
+/// witness is PID 1, two witnesses on one volume each removed the other's
+/// lock and both served, and one key cosigned two forks at one size. Now a
+/// lock is stale only when no process holds its OS lock, whatever PID it
+/// names.
+pub(crate) fn acquire_lock_at(p: &Path, why: &str) -> Result<Lock, String> {
+    use witness_log_core::lockfile::{LockError, LockFile};
     let file_name = p
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    for _ in 0..2 {
-        match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-            Ok(mut f) => {
-                let _ = writeln!(f, "{}", std::process::id());
-                let _ = f.sync_all();
-                let lock = Lock(p.clone());
-                // Two processes restarting over the same stale lock can
-                // both "take it over" within microseconds. Settle, then
-                // confirm we still hold it, BEFORE loading state or serving:
-                // the loser exits having signed nothing.
-                std::thread::sleep(Duration::from_millis(250));
-                if !lock.still_ours() {
-                    std::mem::forget(lock);
-                    return Err(format!(
-                        "{}: lost a race for the lock to another {what} process",
-                        p.display()
-                    ));
-                }
-                return Ok(lock);
+    match LockFile::acquire(p) {
+        Ok(a) => {
+            if let Some(pid) = a.stale_pid {
+                let pid = if pid.is_empty() { "?".to_string() } else { pid };
+                eprintln!(
+                    "taking over a stale {file_name} left by pid {pid}: no running process holds \
+                     it (the previous run was killed or crashed)"
+                );
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let pid = fs::read_to_string(&p).unwrap_or_default();
-                let pid = pid.trim();
-                // Tell a crashed holder from a live one where the OS lets
-                // us; anywhere else, fail safe and ask the operator.
-                //
-                // A lock naming OUR OWN pid cannot be held by a live
-                // witness: we have not taken it yet. It was left by an
-                // earlier process that had the same pid -- always the case
-                // in a container (the witness is pid 1 on every start, so
-                // `docker kill` + `start` refused forever) and possible on
-                // a host after a reboot.
-                let own = pid == std::process::id().to_string();
-                if own || process_alive(pid) == Some(false) {
-                    // Narrow the race with another restarting process: only
-                    // remove the file if it still names the dead pid.
-                    let again = fs::read_to_string(&p).unwrap_or_default();
-                    if again.trim() == pid {
-                        if own {
-                            eprintln!(
-                                "removing stale {file_name} naming pid {pid}, this process's own pid \
-                                 (left by an earlier run with the same pid, e.g. pid 1 in a container)"
-                            );
-                        } else {
-                            eprintln!(
-                                "removing stale {file_name} left by pid {pid}, which is no longer running"
-                            );
-                        }
-                        let _ = fs::remove_file(&p);
-                    }
-                    continue;
-                }
-                return Err(format!(
-                    "{} is held by pid {pid}. {why} If that process is gone, delete the lock file.",
+            if !a.lock.os_locked() {
+                eprintln!(
+                    "warning: {} is on a filesystem without file locks; if this process is \
+                     killed, delete the lock file by hand before starting again",
                     p.display()
-                ));
+                );
             }
-            Err(e) => return Err(format!("{}: {e}", p.display())),
+            Ok(Lock(a.lock))
         }
+        Err(e @ LockError::Held { .. }) => Err(format!(
+            "{} is {e}. {why} Refusing to start; stop the other process first.",
+            p.display()
+        )),
+        Err(e @ LockError::Unverifiable { .. }) => Err(format!(
+            "{} was {e}. {why} If no process is using this directory, delete the lock file.",
+            p.display()
+        )),
+        Err(LockError::Io(e)) => Err(format!("{}: {e}", p.display())),
     }
-    Err(format!("{}: could not acquire lock", p.display()))
 }
 
 struct Server {
@@ -822,7 +794,7 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
     let s = &mut *guard;
     if !s.lock.still_ours() {
         eprintln!(
-            "FATAL: {}/witness.lock no longer names this process -- another witness took \
+            "FATAL: {}/witness.lock no longer carries this process's token -- another witness took \
              over this state directory. Exiting without cosigning anything further.",
             s.dir.display()
         );
@@ -1681,6 +1653,167 @@ mod lock_tests {
         assert!(!dir.join("witness.lock").exists());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// Not a test of its own: the child process of
+    /// `a_held_lock_naming_our_own_pid_is_refused`. Holds the witness lock
+    /// of `$WL_LOCK_HOLDER_DIR` until its stdin closes.
+    #[test]
+    #[ignore]
+    fn lock_holder_child() {
+        let Some(dir) = std::env::var_os("WL_LOCK_HOLDER_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let lock = acquire_lock(&dir).unwrap();
+        fs::write(dir.join("holder.ready"), b"").unwrap();
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        drop(lock);
+    }
+
+    /// The equivocation two auditors reproduced: two witnesses on one
+    /// state directory, both PID 1 in their own PID namespaces. The second
+    /// found a lock naming its own PID, took it for a leftover of an
+    /// earlier run, removed it and served; one key then cosigned two forks
+    /// at one size. Here another process holds the lock (its OS lock), and
+    /// the file names this process's PID with another token, which is
+    /// exactly what the second container saw: refused. Once the holder is
+    /// gone, the same file is taken over as stale.
+    #[test]
+    fn a_held_lock_naming_our_own_pid_is_refused() {
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!(
+            "wl-lock-held-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "witness_cmd::lock_tests::lock_holder_child",
+                "--test-threads=1",
+            ])
+            .env("WL_LOCK_HOLDER_DIR", &dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let ready = dir.join("holder.ready");
+        let start = Instant::now();
+        while !ready.exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the holder process never took the lock"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let ours = std::process::id().to_string();
+        let lock_path = dir.join("witness.lock");
+        fs::write(&lock_path, format!("{ours} {}\n", "0".repeat(32))).unwrap();
+
+        let err = acquire_lock(&dir)
+            .err()
+            .expect("a lock held by a running process must be refused, whatever pid it names");
+        assert!(err.contains(&format!("held by pid {ours}")), "{err}");
+        assert_eq!(
+            fs::read_to_string(&lock_path).unwrap(),
+            format!("{ours} {}\n", "0".repeat(32)),
+            "the refusal leaves the file alone"
+        );
+
+        // The holder exits (as after `docker kill`): the lock is stale now.
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        // Windows releases a dead process's file locks shortly after it
+        // exits, not necessarily before `wait` returns.
+        let lock = (0..200)
+            .find_map(|_| {
+                acquire_lock(&dir).ok().or_else(|| {
+                    std::thread::sleep(Duration::from_millis(25));
+                    None
+                })
+            })
+            .expect("a lock nobody holds is taken over");
+        assert!(lock.still_ours());
+        drop(lock);
+        assert!(!lock_path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `add-log` writes state, so it takes the witness's lock (a running
+    /// witness could enroll the origin itself between the existence check
+    /// and the write, and be rolled back to size 0), and a canonical
+    /// origin's vkey must be the key the origin names.
+    #[test]
+    fn add_log_takes_the_lock_and_checks_a_canonical_origins_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "wl-add-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("logs")).unwrap();
+        fs::write(dir.join("witness.key"), "not read by add-log").unwrap();
+        let key = SigningKey::from_bytes(&[5; 32]);
+        let origin = canonical_origin(&key.verifying_key());
+        let record = record_path(&dir, &origin);
+        let args = |vkey: String| vec![dir.display().to_string(), origin.clone(), vkey];
+
+        let other = SigningKey::from_bytes(&[6; 32]);
+        let _ = cmd_add_log(&args(
+            VerifierKey::for_ed25519(&origin, &other.verifying_key()).encode(),
+        ));
+        assert!(
+            !record.exists(),
+            "a key the origin does not name is refused"
+        );
+
+        let right = VerifierKey::for_ed25519(&origin, &key.verifying_key()).encode();
+        {
+            let _serving = acquire_lock(&dir).unwrap();
+            let _ = cmd_add_log(&args(right.clone()));
+            assert!(
+                !record.exists(),
+                "refused while a witness holds the directory"
+            );
+        }
+        let _ = cmd_add_log(&args(right));
+        assert!(record.exists());
+        assert!(!dir.join("witness.lock").exists(), "released");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Two locks on one directory in one process (two handles) exclude each
+    /// other too, and `still_ours` notices a file replaced under it.
+    #[test]
+    fn a_second_lock_in_the_same_process_is_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "wl-lock-twice-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let first = acquire_lock(&dir).unwrap();
+        let err = acquire_lock(&dir).err().expect("refused");
+        assert!(err.contains("held by pid"), "{err}");
+        assert!(first.still_ours());
+        fs::write(dir.join("witness.lock"), b"1 someone-else\n").unwrap();
+        assert!(!first.still_ours());
+        drop(first);
+        assert!(dir.join("witness.lock").exists(), "not ours: left alone");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 /// The request path of `serve`, in process: records read on demand, a
@@ -1763,13 +1896,8 @@ mod serve_tests {
     /// A `serve` over `dir` as `cmd_serve` builds it, with a record cache
     /// of `cache` entries and `--max-logs max_logs`.
     fn server(dir: &Path, cache: usize, max_logs: usize) -> Arc<Mutex<Server>> {
-        fs::write(
-            dir.join("witness.lock"),
-            format!("{}\n", std::process::id()),
-        )
-        .unwrap();
         Arc::new(Mutex::new(Server {
-            lock: Lock(dir.join("witness.lock")),
+            lock: acquire_lock(dir).unwrap(),
             refused_unproven: 0,
             dir: dir.to_path_buf(),
             cfg: WitnessConfig {

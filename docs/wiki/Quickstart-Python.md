@@ -383,7 +383,7 @@ raises `ValueError`. What it does and does not prove:
 
 - **Restart.** `witness_log.open(path)` resumes an existing journal: same identity, new session key, new binding. Nothing to configure.
 - **Crash mid-write.** A process killed between bytes leaves a torn last line. `resume` detects it, truncates the file to the last complete line, and reports how many lines were dropped (`JournaledLog.resume(path)` returns `(log, dropped)`; `open` hides the count). You lose at most the event in flight, never the file.
-- **Crash leaves a lock.** `agent.jsonl.lock` names a PID. On Linux, `resume` checks `/proc` and takes over a lock whose owner is dead. Elsewhere, or if you are sure: `JournaledLog.force_unlock(path)`.
+- **Crash leaves a lock.** `agent.jsonl.lock` names a PID and is held with an OS lock while the journal is open. After a crash nobody holds it, and `resume` takes it over, on every platform. Only on a filesystem without file locks: `JournaledLog.force_unlock(path)`, if you are sure.
 - **Two live processes.** The second `open` raises `OSError`. This is deliberate: two writers would fork the history and your own witnesses would (correctly) record your identity as equivocating. One writer per journal; if you need many agents, give each its own journal and link them with handoff leaves ([Tutorial: multi-agent handoff](Tutorial-Multi-Agent-Handoff)).
 
 ---

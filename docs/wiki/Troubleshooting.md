@@ -81,24 +81,26 @@ A hint, not an error: with a large directory a fraction threshold is weak
 
 ## Journals (Python, Rust)
 
-**`OSError: journal is already open: lock file agent.jsonl.lock is held by a live process`.**
-Another process has this journal. One writer per journal is enforced
+**`OSError: journal is already open: lock file agent.jsonl.lock is held by pid N, a running process`.**
+Another open handle holds this journal. One writer per journal is enforced
 because two writers would fork the history and witnesses would record the
 identity as equivocating. Options: use one process; give each agent its own
-journal; or, if you are *certain* the other process is gone (PID reuse after
-a reboot, a container that was killed), `JournaledLog.force_unlock(path)`.
-On Linux a lock whose PID is dead is reclaimed automatically; this error
-only appears when the PID is alive.
+journal. The lock file is held with an OS lock for as long as the journal
+is open, and the kernel releases it however the holder ends (SIGKILL, OOM,
+a killed container), so a lock left by a crash is taken over automatically
+on every platform, whatever PID it names; this error means a holder is
+running, possibly in another container (where the PID shown means nothing
+to your process). `JournaledLog.force_unlock(path)` is only for a
+filesystem without file locks, where the message says so instead.
 
-**`journal is already open: lock file agent.jsonl.lock is held by a live process` and the live process is *you*.**
-The lock records the PID that holds it. If your own process opens the
-same journal twice (a notebook cell re-run, `witness_log.open()` called in
-two places, a test that forgot `log.close()`), the second open sees a lock
-held by a PID that is alive (its own) and refuses, because the lock cannot
-tell "same process, second handle" from "another writer". Keep one handle
-per journal, or `log.close()` the first before opening again. The lock is
-never reclaimed while the PID lives, by design; `force_unlock` works but
-means two handles, which is exactly the fork the lock exists to prevent.
+**`journal is already open: lock file agent.jsonl.lock is held by pid N, a running process` and the PID is *yours*.**
+If your own process opens the same journal twice (a notebook cell re-run,
+`witness_log.open()` called in two places, a test that forgot
+`log.close()`), the second handle is refused like any other writer: the
+lock cannot tell "same process, second handle" from "another writer". Keep
+one handle per journal, or `log.close()` the first before opening again.
+`force_unlock` would mean two handles, which is exactly the fork the lock
+exists to prevent.
 
 **The Python `OSError` message mentions `JournaledLog::force_unlock`, Rust syntax.**
 Same error as above, raised through the binding; the message text comes
@@ -286,10 +288,14 @@ one organisation is one voice. You need a second organisation:
 
 ## Running a witness
 
-**`witness.lock` names a PID that is alive but is not a witness.**
-PID reuse after a reboot. Stop anything that could be serving this
-directory, delete `witness.lock`, start again. Never run two processes on
-one state directory.
+**`witness.lock is held by pid N, a running process`.**
+Another witness (or `witness add-log`) has this state directory: the lock
+file is held with an OS lock while it runs. In containers the PID is the
+holder's own (usually 1), not one you can look up. Stop the other process
+or container; never run two processes on one state directory. A lock left
+by a crash is not this error: nobody holds it, and the next start takes it
+over with one `taking over a stale witness.lock` line. Only on a filesystem
+without file locks does the witness ask you to delete the file.
 
 **`WARNING: .../witness.key is readable by other users` at start.**
 `chmod 600 witness.key`. The witness still starts; the warning is about

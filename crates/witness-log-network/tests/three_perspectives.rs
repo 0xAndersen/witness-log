@@ -352,24 +352,26 @@ mod integrator {
         let (b, _) = JournaledLog::resume(&p).unwrap();
         assert_eq!(b.log().tree_size(), 2);
         drop(b);
-        // A lock naming a live process is never stolen: our own PID stands
-        // in for a live holder.
+        // A lock held by a live process is never stolen, whatever PID its
+        // file names: here the holder's file is rewritten to name our own
+        // PID, what a second container (also PID 1) would see. Through
+        // 0.7.2 the PID decided; since 0.7.3 the holder's OS lock does.
+        let (held, _) = JournaledLog::resume(&p).unwrap();
         std::fs::write(format!("{p}.lock"), format!("{}\n", std::process::id())).unwrap();
         assert!(JournaledLog::resume(&p).is_err(), "live lock blocks");
+        drop(held);
+        // A lock left by a hard crash (the file, with no process holding
+        // it) is recovered without intervention, on every platform, as is
+        // one naming our own PID or a PID that cannot be running.
+        for left in [format!("{}\n", std::process::id()), "4194304\n".into()] {
+            std::fs::write(format!("{p}.lock"), left).unwrap();
+            let after_crash = JournaledLog::resume(&p);
+            assert!(after_crash.is_ok(), "a stale lock recovers automatically");
+        }
+        // force_unlock still removes a leftover file.
+        std::fs::write(format!("{p}.lock"), "4194304\n").unwrap();
         JournaledLog::force_unlock(&p).unwrap();
         assert!(JournaledLog::resume(&p).is_ok(), "force_unlock recovers");
-        // A lock left by a PID that is no longer running (a hard crash) is
-        // recovered without intervention on Linux (0.3.2); elsewhere it
-        // still needs force_unlock.
-        std::fs::write(format!("{p}.lock"), "4194304\n").unwrap();
-        let after_crash = JournaledLog::resume(&p);
-        if cfg!(target_os = "linux") {
-            assert!(after_crash.is_ok(), "dead-PID lock recovers automatically");
-        } else {
-            assert!(after_crash.is_err(), "stale lock blocks without /proc");
-            JournaledLog::force_unlock(&p).unwrap();
-            assert!(JournaledLog::resume(&p).is_ok(), "force_unlock recovers");
-        }
         std::fs::remove_file(&p).ok();
         std::fs::remove_file(format!("{p}.lock")).ok();
         std::fs::remove_file(format!("{p}.salts")).ok();

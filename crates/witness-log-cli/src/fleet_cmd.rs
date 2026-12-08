@@ -170,14 +170,7 @@ fn load_config_and_key(dir: &Path) -> Result<(FleetConfig, SigningKey), String> 
     if !valid_fleet_origin(&cfg.origin) {
         return Err(format!("{}: invalid origin {:?}", p.display(), cfg.origin));
     }
-    let kp = dir.join("fleet.key");
-    let s = fs::read_to_string(&kp).map_err(|e| format!("{}: {e}", kp.display()))?;
-    let seed = zeroize::Zeroizing::new(
-        hex::decode(s.trim())
-            .ok()
-            .and_then(|b| <[u8; 32]>::try_from(b).ok())
-            .ok_or_else(|| format!("{}: not a 32-byte hex seed", kp.display()))?,
-    );
+    let seed = crate::witness_cmd::read_seed_file(&dir.join("fleet.key"))?;
     let key = SigningKey::from_bytes(&seed);
     if !cfg
         .pubkey_hex
@@ -577,7 +570,6 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     };
     let lock = match acquire_lock_at(
         &dir.join("fleet.lock"),
-        "fleet log",
         "Two fleet log processes on one state directory could append two different histories.",
     ) {
         Ok(l) => l,
@@ -839,7 +831,7 @@ fn add_entry(server: &Arc<Mutex<FleetServer>>, req: &Request) -> Response {
     let s = &mut *guard;
     if !s.lock.still_ours() {
         eprintln!(
-            "FATAL: {}/fleet.lock no longer names this process -- another process took over \
+            "FATAL: {}/fleet.lock no longer carries this process's token -- another process took over \
              this state directory. Exiting without appending anything further.",
             s.dir.display()
         );
@@ -1399,7 +1391,7 @@ mod tests {
             .open(dir.join(ENTRIES))
             .unwrap();
         Arc::new(Mutex::new(FleetServer {
-            lock: acquire_lock_at(&dir.join("fleet.lock"), "fleet log", "test").unwrap(),
+            lock: acquire_lock_at(&dir.join("fleet.lock"), "test").unwrap(),
             dir: dir.to_path_buf(),
             cfg,
             key,

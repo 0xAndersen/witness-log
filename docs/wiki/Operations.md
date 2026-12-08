@@ -18,9 +18,10 @@ checkpoints you would regret losing (end of a tool call that moved money,
 end of a session). Measured: ~115 µs per journaled append, 4–9 ms per sync
 on ordinary disks.
 
-**Locks and crashes.** One writer per journal. SIGKILL leaves a lock; on
-Linux the next `resume` clears it when the PID is dead; elsewhere call
-`force_unlock`. Torn tails are dropped and the file truncated on resume.
+**Locks and crashes.** One writer per journal. The lock file is held with
+an OS lock while the journal is open; SIGKILL leaves the file, nobody holds
+it, and the next `resume` takes it over on every platform (`force_unlock`
+only on a filesystem without file locks). Torn tails are dropped and the file truncated on resume.
 
 **Growth.** One line per leaf (~600 bytes). A million leaves is ~600 MB
 and resumes in seconds; the Merkle root is maintained incrementally

@@ -56,7 +56,7 @@ The state directory is created `0700` with:
 | `witness.json` | key name, org, URL, compute provider, and the public key the directory was initialised with |
 | `logs/<sha256(origin)>.json` | one record per log: origin, log vkey, last cosigned size and root, last cosigned note. Read when a request for that log arrives, never all at start |
 | `evidence/<sha256(origin)>.json` | written only when a log provably equivocated: two log-signed roots for one size |
-| `witness.lock` | held while `serve` runs; names the PID |
+| `witness.lock` | held while `serve` (or `add-log`) runs, with an OS lock; names the PID and a random token |
 
 ## 2. Serve
 
@@ -78,7 +78,7 @@ Endpoints:
 | `GET /health` | `ok` |
 
 Logging is deliberately sparse: one line at start, one when a stale lock
-is removed, one per proven equivocation. Counters are on `GET /`. There is
+is taken over, one per proven equivocation. Counters are on `GET /`. There is
 no access log; if you want one, your proxy has it.
 
 ### Start-up time and memory
@@ -105,9 +105,11 @@ What that changes for an operator:
   fork of it. Restore the file under the rule in section 3 (only from a
   snapshot newer than the log's last cosignature), or leave the log
   refused.
-- `witness add-log` takes effect on a running witness without a restart
-  (the record is read on the first request for that log); the `GET /`
-  count includes it from the next start.
+- `witness add-log` takes the witness's lock, so it runs while the
+  witness is stopped: stop it, add the log, start it again. (Through 0.7.2
+  it wrote next to a running witness, which could enroll the same origin
+  in between and have its record replaced by one at size 0.) A canonical
+  origin's vkey must be the key the origin names.
 
 ### Behind a reverse proxy (recommended)
 
@@ -169,10 +171,11 @@ Two guards against a witness that quietly becomes a different one:
   instead of serving a new key under the same name and URL.
 
 The witness is always PID 1 inside a container, so its PID lock file
-cannot tell a killed container's lock from a live one. The entrypoint
-holds an `flock` on `/state/container.lock` for the life of the server: a
-second container on the same volume is refused, and a lock left by a
-killed container is cleared on the next start.
+cannot tell a killed container's lock from a live one. The witness holds
+an OS lock on `witness.lock` for as long as it runs, and the entrypoint an
+`flock` on `/state/container.lock` (also when `witness serve` is given as
+arguments): a second container on the same volume is refused, and a lock
+left by a killed container is taken over on the next start.
 
 The image is built by `.github/workflows/docker.yml` from the release
 binaries (`Dockerfile.release`, checksum-verified, linux/amd64 and
@@ -293,9 +296,12 @@ head the witness has not committed to.
   log's public key. A verifier holding it passes it to
   `witness-log verify <dossier> --evidence <file>`, which reports any
   valid dossier of that identity as DIVERGED (exit 30).
-- **Two processes on one directory** is refused by the lock. If the lock
-  names a live PID that is not a witness (PID reuse after a reboot), stop
-  everything that could be serving that directory and delete `witness.lock`.
+- **Two processes on one directory** is refused by the lock: the witness
+  holds an OS lock on `witness.lock` while it runs, released by the kernel
+  however it stops. A lock nobody holds (after a crash or SIGKILL) is taken
+  over with one log line, whatever PID it names. Only on a filesystem
+  without file locks (some network filesystems) does a leftover lock have
+  to be deleted by hand, and the witness says so at start.
 - **Key file permissions** are checked at start; a world-readable key logs a
   warning. Fix it (`chmod 600`).
 - **Key rotation** means a new witness: `init` a new directory, publish

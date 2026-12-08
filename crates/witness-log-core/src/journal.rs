@@ -241,137 +241,41 @@ fn file_id_of(meta: &std::fs::Metadata) -> Option<FileId> {
     }
 }
 
-/// An exclusive advisory lock on a journal, via an `O_EXCL`-created
-/// sidecar file. Two live handles on one journal interleave their
+/// An exclusive lock on a journal: the sidecar `<journal>.lock`, created
+/// exclusively and held with an OS lock for the journal's lifetime
+/// ([`crate::lockfile`]). Two live handles on one journal interleave their
 /// sessions' leaves with conflicting indices and corrupt it silently;
-/// found by the three-perspective review (B2). A supervisor that
-/// restarts a crashed-but-not-dead process hits this. With the lock, the
-/// second open fails cleanly with `AlreadyExists` instead.
+/// found by the three-perspective review (B2). A supervisor that restarts
+/// a crashed-but-not-dead process hits this. With the lock, the second
+/// open fails cleanly with `AlreadyExists` instead.
 ///
-/// Sidecar rather than `flock`: `flock` is Unix-only and silently
-/// absent on some filesystems (NFS, some containers). An `O_EXCL`
-/// create is atomic everywhere `std` supports. The cost is a stale
-/// lock after a hard crash, which `force_unlock` handles explicitly —
-/// a visible decision rather than a silent one.
+/// Through 0.7.2 the sidecar named a PID and a lock whose PID was not in
+/// `/proc` was taken over as stale. A PID means nothing outside its own
+/// PID namespace: a process in another container was "not running", and
+/// its journal was opened a second time. The OS lock is released by the
+/// kernel when its holder exits, however it exits, so a stale lock is now
+/// one that no process holds, on every platform. On a filesystem without
+/// file locks a leftover lock still needs `force_unlock`, as before.
 struct JournalLock {
-    path: std::path::PathBuf,
-    /// What this process wrote into the lock file. `Drop` removes the
-    /// file only while it still says this, so a lock taken over by another
-    /// process after a stale-lock recovery is never deleted from under it.
-    token: String,
+    /// Released (and the file removed) when dropped.
+    _held: crate::lockfile::LockFile,
 }
 
 impl JournalLock {
     fn acquire(journal_path: &str) -> std::io::Result<Self> {
+        use crate::lockfile::{LockError, LockFile};
         let path = std::path::PathBuf::from(format!("{journal_path}.lock"));
-        let token = format!("{}", std::process::id());
-        match Self::try_create(&path, &token) {
-            Ok(lock) => Ok(lock),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if Self::take_over_if_stale(&path)? {
-                    if let Ok(lock) = Self::try_create(&path, &token) {
-                        // Another recoverer may have raced us through the
-                        // same stale lock. Give it a moment, then confirm
-                        // the file still carries our token.
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        if std::fs::read_to_string(&path)
-                            .map(|s| s.trim() == token)
-                            .unwrap_or(false)
-                        {
-                            return Ok(lock);
-                        }
-                        // Lost the race: `lock` drops without deleting
-                        // the winner's file (token mismatch).
-                    }
-                }
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    format!(
-                        "journal is already open: lock file {} is held by a live process. \
-                         If you are certain no other process has this journal open, call \
-                         JournaledLog::force_unlock first.",
-                        path.display()
-                    ),
-                ))
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    fn try_create(path: &std::path::Path, token: &str) -> std::io::Result<Self> {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
-        // Record who holds it: the PID, for diagnostics and for stale
-        // detection after a crash.
-        let _ = writeln!(f, "{token}");
-        let _ = f.sync_all();
-        Ok(Self {
-            path: path.to_path_buf(),
-            token: token.to_string(),
-        })
-    }
-
-    /// A lock whose recorded PID is no longer running is stale: the
-    /// holder died without dropping it (SIGKILL, OOM, power loss). A
-    /// supervisor restarting that agent must be able to resume without a
-    /// human running `force_unlock`, so the stale file is moved aside and
-    /// `Ok(true)` is returned. Liveness is checked through `/proc` on
-    /// Linux; elsewhere there is no portable check without `libc`, so
-    /// the lock is left alone and the caller gets the explicit error.
-    ///
-    /// The file is renamed, not deleted, and only after re-checking that
-    /// the path still names the inode whose PID was read, so a lock that
-    /// a concurrent recoverer has already replaced is not touched.
-    fn take_over_if_stale(path: &std::path::Path) -> std::io::Result<bool> {
-        #[cfg(target_os = "linux")]
-        {
-            let f = match File::open(path) {
-                Ok(f) => f,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-                Err(e) => return Err(e),
-            };
-            let opened = f.metadata().ok().as_ref().and_then(file_id_of);
-            let mut content = String::new();
-            {
-                use std::io::Read;
-                let _ = (&f).take(64).read_to_string(&mut content);
-            }
-            let Ok(pid) = content.trim().parse::<u32>() else {
-                return Ok(false); // not our format: never steal it
-            };
-            if pid == std::process::id() || std::path::Path::new(&format!("/proc/{pid}")).exists() {
-                return Ok(false);
-            }
-            let now = std::fs::metadata(path).ok().as_ref().and_then(file_id_of);
-            if opened.is_none() || opened != now {
-                return Ok(false);
-            }
-            let aside = path.with_extension(format!(
-                "lock.stale-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            ));
-            std::fs::rename(path, &aside)?;
-            let _ = std::fs::remove_file(&aside);
-            Ok(true)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = path;
-            Ok(false)
-        }
-    }
-}
-
-impl Drop for JournalLock {
-    fn drop(&mut self) {
-        let still_ours = std::fs::read_to_string(&self.path)
-            .map(|s| s.trim() == self.token)
-            .unwrap_or(false);
-        if still_ours {
-            let _ = std::fs::remove_file(&self.path);
+        match LockFile::acquire(&path) {
+            Ok(a) => Ok(Self { _held: a.lock }),
+            Err(LockError::Io(e)) => Err(e),
+            Err(e) => Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!(
+                    "journal is already open: lock file {} is {e}. If you are certain no other \
+                     process has this journal open, call JournaledLog::force_unlock first.",
+                    path.display()
+                ),
+            )),
         }
     }
 }
@@ -1581,25 +1485,62 @@ mod salt_persistence_tests {
         cleanup(&p);
     }
 
+    /// A crash (SIGKILL, OOM) leaves the lock file behind with no process
+    /// holding its OS lock. Recovered automatically on every platform,
+    /// whatever PID the file names: one that cannot be running, our own (a
+    /// container's PID 1 after a restart), or a new-format one.
     #[test]
-    #[cfg(target_os = "linux")]
     fn stale_lock_from_a_dead_pid_is_recovered_automatically() {
         let p = tmp("stale-lock");
+        let lock_path = format!("{p}.lock");
         let mut log = JournaledLog::create(&p, IdentityKeypair::generate()).unwrap();
         log.append_intent(b"before crash").unwrap();
         log.sync().unwrap();
-        // Simulate SIGKILL: forget the lock without dropping it.
-        std::mem::forget(log);
-        let lock_path = format!("{p}.lock");
-        assert!(std::path::Path::new(&lock_path).exists());
-        // Rewrite the lock with a PID that cannot be running.
-        std::fs::write(&lock_path, "4194304\n").unwrap();
-        let (log, _) = JournaledLog::resume(&p).unwrap();
-        assert_eq!(log.log().tree_size(), 1);
-        let holder = std::fs::read_to_string(&lock_path).unwrap();
-        assert_eq!(holder.trim(), std::process::id().to_string());
         drop(log);
-        assert!(!std::path::Path::new(&lock_path).exists());
+        for left in [
+            "4194304\n".to_string(),
+            format!("{}\n", std::process::id()),
+            "1 0123456789abcdef\n".to_string(),
+        ] {
+            // What a killed holder leaves: the file, and no lock on it.
+            std::fs::write(&lock_path, &left).unwrap();
+            let (log, _) = JournaledLog::resume(&p).unwrap();
+            assert_eq!(log.log().tree_size(), 1);
+            let holder = std::fs::read_to_string(&lock_path).unwrap();
+            assert_eq!(
+                holder.split_whitespace().next(),
+                Some(std::process::id().to_string().as_str())
+            );
+            drop(log);
+            assert!(!std::path::Path::new(&lock_path).exists());
+        }
+        cleanup(&p);
+    }
+
+    /// A live holder is refused even when its lock file names a PID that
+    /// is not running here (a process in another PID namespace): the OS
+    /// lock decides, not the PID. Before 0.7.3 a PID missing from /proc
+    /// was taken for a dead one and the journal was opened twice.
+    #[test]
+    fn a_live_lock_naming_a_foreign_pid_is_not_stolen() {
+        use std::io::Write as _;
+        let p = tmp("foreign-pid");
+        let held = JournaledLog::create(&p, IdentityKeypair::generate()).unwrap();
+        let lock_path = format!("{p}.lock");
+        OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&lock_path)
+            .unwrap()
+            .write_all(b"4194304\n")
+            .unwrap();
+        let err = match JournaledLog::resume(&p) {
+            Err(e) => e,
+            Ok(_) => panic!("a held lock must not be taken over"),
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(err.to_string().contains("held by pid 4194304"), "{err}");
+        drop(held);
         cleanup(&p);
     }
 

@@ -170,8 +170,12 @@ guarantees, and what it doesn't:
   write succeeds). A lock file stops
   two processes serving one state directory, and the server re-checks it
   holds the lock before every cosignature (exiting if another process
-  took over). Stale locks from crashed processes are detected on Unix; on
-  Windows the operator removes them. Startup refuses a missing `logs/` or any
+  took over). The lock file is also held with an OS lock (`flock`,
+  `LockFileEx`) for the life of the process, so a lock left by a crashed or
+  killed process is taken over automatically on every platform, and one
+  held by a running process is refused whatever PID it names (through
+  0.7.2 a lock naming the witness's own PID counted as stale, and two
+  containers on one volume, both PID 1, both served). Startup refuses a missing `logs/` or any
   file there that is not a record, rather than silently starting from
   empty. Since 0.6.0 records are read on demand, not all at startup (a
   witness with 100,000 logs starts in about half a second and 3 MiB), so a

@@ -5,7 +5,9 @@
 #
 # No arguments: initialise /state on first start (from env), print the
 # directory entry, then serve. With arguments: run `witness-log <args>`
-# (e.g. `docker run --rm IMAGE witness info https://witness.example`).
+# (e.g. `docker run --rm IMAGE witness info https://witness.example`); for
+# `witness serve <dir> ...` the volume's lock below is taken first, as on
+# the default path.
 #
 # Environment:
 #   WITNESS_ORG       required on first start: the organisation that controls
@@ -17,9 +19,19 @@
 #                     service is used: RENDER_EXTERNAL_URL, or
 #                     https://$FLY_APP_NAME.fly.dev
 #   WITNESS_COMPUTE   where it runs: hetzner, oracle-cloud, homelab, ...
-#   WITNESS_BEHIND_PROXY=1  raise per-address limits (every client then
-#                     shares the proxy's address); leave unset when clients
-#                     reach port 7380 directly
+#   WITNESS_TRUSTED_PROXY  the address range(s) a TLS-terminating proxy in
+#                     front connects from, space- or comma-separated CIDRs
+#                     (e.g. "172.16.0.0/12"): each becomes --trusted-proxy,
+#                     and per-client limits then apply to the client address
+#                     the proxy forwards, not to the proxy as a whole
+#   WITNESS_CLIENT_IP_HEADER  x-forwarded-for (default) or fly-client-ip: the
+#                     header a trusted proxy names the client in
+#   WITNESS_BEHIND_PROXY=1  without WITNESS_TRUSTED_PROXY: raise the
+#                     per-address limits instead (every client then shares
+#                     the proxy's address, and one client can use them all);
+#                     leave unset when clients reach port 7380 directly
+#   WITNESS_SERVE_FLAGS  further `witness serve` flags, space-separated (e.g.
+#                     "--max-logs 50000 --min-free-inodes 8192")
 #   WITNESS_LISTEN    default 0.0.0.0:7380
 #   WITNESS_PUBKEY    the witness's public key (64 hex, `pubkey_hex` in GET /).
 #                     Set it after the first start: from then on this
@@ -46,14 +58,24 @@ STATE=/state
 WITNESS_UID=10001
 log() { echo "[witness-log] $*" >&2; }
 
-# One container per volume: an flock on $STATE/container.lock, held on fd 9
-# for the life of the server (fd 9 survives setpriv and exec).
+# One container per volume: an flock on <dir>/container.lock, held for the
+# life of the server on fd 9 for $STATE, or fd 8 for another directory given
+# to `witness serve` (the descriptor survives setpriv and exec; the kernel
+# releases the lock when the server exits). The witness also holds an OS
+# lock on <dir>/witness.lock itself, so this is a second, earlier guard.
 lock_state() {
-  if ! { true >&9; } 2>/dev/null; then
-    exec 9>>"$STATE/container.lock"
+  dir=${1:-$STATE}
+  if [ "$dir" -ef "$STATE" ]; then
+    if ! { true >&9; } 2>/dev/null; then
+      exec 9>>"$STATE/container.lock"
+    fi
+    fd=9
+  else
+    exec 8>>"$dir/container.lock"
+    fd=8
   fi
-  if ! flock -n 9; then
-    log "error: another container is already serving this volume ($STATE). Two witnesses on one"
+  if ! flock -n "$fd"; then
+    log "error: another container is already serving this volume ($dir). Two witnesses on one"
     log "state directory could cosign two forks; stop the other container first."
     exit 75
   fi
@@ -100,6 +122,13 @@ if [ "$(id -u)" = 0 ] && [ "${WITNESS_IMAGE_USER:-}" = "0:0" ]; then
 fi
 
 if [ "$#" -gt 0 ]; then
+  # `witness serve <dir>` given as arguments (a compose `command:`, `docker
+  # run IMAGE witness serve /state ...`) takes the same lock as the default
+  # path below. A directory the witness cannot write is left to the binary
+  # to report.
+  if [ "$1" = witness ] && [ "${2:-}" = serve ] && [ -n "${3:-}" ] && [ -d "$3" ] && [ -w "$3" ]; then
+    lock_state "$3"
+  fi
   exec witness-log "$@"
 fi
 
@@ -190,23 +219,31 @@ else
   set --
 fi
 
-# witness.lock names a PID, and in a container the witness is always PID 1,
-# so after `docker kill`, an OOM kill or a power cut the next container would
-# see "held by pid 1" (itself) and refuse forever. The flock taken above
-# tells a stale lock from a live one: we hold it, so no other container on
-# this host is serving the volume, and a lock naming PID 1 is left over from
-# a previous container and is removed.
-if [ -f "$STATE/witness.lock" ] && [ "$(tr -dc '0-9' < "$STATE/witness.lock")" = "1" ]; then
-  log "removing a stale witness.lock left by a previous container (it named PID 1)"
-  rm -f "$STATE/witness.lock"
-fi
+# A witness.lock left by a killed container (it names PID 1, as every
+# container's witness is) needs nothing here: the witness holds an OS lock
+# on that file while it runs, so a file nobody holds is taken over as stale
+# and one that is held is refused, whatever PID it names. (Through 0.7.2
+# this script removed a lock naming PID 1.)
 
 log "directory entry (publish it; register it with a PR to registry/witnesses/):"
 cat "$STATE/entry.json" 2>/dev/null || log "(no entry.json in $STATE; GET / serves directory_entry)"
 log "BACKUP RULE: $STATE is the whole witness (key + logs/). Snapshot it as one unit; never restore the key alone."
 
-listen=${WITNESS_LISTEN:-0.0.0.0:7380}
-if [ "${WITNESS_BEHIND_PROXY:-}" = "1" ]; then
-  exec witness-log witness serve "$STATE" --listen "$listen" --open-enrollment --max-conns-per-ip 256 --enroll-rate 6000
+set -f # the lists below are split on spaces and commas, never globbed
+set -- witness serve "$STATE" --listen "${WITNESS_LISTEN:-0.0.0.0:7380}" --open-enrollment
+proxies=$(printf '%s' "${WITNESS_TRUSTED_PROXY:-}" | tr ',' ' ')
+if [ -n "$(printf '%s' "$proxies" | tr -d '[:space:]')" ]; then
+  for cidr in $proxies; do
+    set -- "$@" --trusted-proxy "$cidr"
+  done
+  [ -n "${WITNESS_CLIENT_IP_HEADER:-}" ] && set -- "$@" --client-ip-header "$WITNESS_CLIENT_IP_HEADER"
+elif [ "${WITNESS_BEHIND_PROXY:-}" = "1" ]; then
+  log "note: WITNESS_BEHIND_PROXY=1 without WITNESS_TRUSTED_PROXY: every client shares the proxy's"
+  log "address, so the per-address limits are raised to cover all of them together. Set"
+  log "WITNESS_TRUSTED_PROXY to the proxy's address range to limit each client on its own."
+  set -- "$@" --max-conns-per-ip 256 --enroll-rate 6000
 fi
-exec witness-log witness serve "$STATE" --listen "$listen" --open-enrollment
+for flag in ${WITNESS_SERVE_FLAGS:-}; do
+  set -- "$@" "$flag"
+done
+exec witness-log "$@"
