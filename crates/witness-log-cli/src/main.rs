@@ -1818,12 +1818,17 @@ pub(crate) fn short(hexstr: &str) -> String {
     // the whole process rather than returning an error. Operating on
     // chars is always safe regardless of what's in the string. See the
     // pre-launch review, finding 10.
+    //
+    // And on one line: a value of 16 characters or fewer used to go out
+    // whole, so a line break in a dossier's hash or identity (`bind` prints
+    // both) started a line of the dossier's own, e.g. a forged check mark.
     let chars: Vec<char> = hexstr.chars().collect();
-    if chars.len() > 16 {
+    let cut = if chars.len() > 16 {
         let head: String = chars[..8].iter().collect();
         let tail: String = chars[chars.len() - 8..].iter().collect();
         format!("{head}...{tail}")
     } else {
         hexstr.to_string()
-    }
+    };
+    witness_log_core::echo::one_line(&cut)
 }
