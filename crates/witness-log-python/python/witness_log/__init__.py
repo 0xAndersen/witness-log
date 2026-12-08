@@ -497,6 +497,11 @@ def _disclose(self: JournaledLog, index: int) -> Dict[str, Any]:
     payload = self.payload(index)
     if payload is not None:
         out["payload"] = payload
+    elif self.payload_store_path() is None and os.path.exists(self.path() + ".payloads"):
+        raise ValueError(
+            f"{self.path()}.payloads exists but this log was opened without it (store_payloads=False), so "
+            "the payload cannot be disclosed; open the journal with store_payloads=True"
+        )
     return out
 
 
@@ -673,7 +678,7 @@ def open(  # noqa: A001
     identity_seed: Optional[bytes] = None,
     *,
     seal: bool = False,
-    store_payloads: bool = False,
+    store_payloads: Optional[bool] = None,
     session: str = "new",
 ) -> JournaledLog:
     """Create or resume a journaled log at ``path``.
@@ -702,7 +707,12 @@ def open(  # noqa: A001
     object in ``<path>.payloads`` (mode 0600) so ``log.disclose(i)`` can
     return the payload with its salt; ``forget(i)`` removes and
     zero-overwrites its record. The tree never holds payloads; this
-    sidecar does, so protect it like the journal.
+    sidecar does, so protect it like the journal. Left at its default
+    (``None``), a journal resumed with a ``<path>.payloads`` sidecar gets
+    it reattached: through 0.7.2 a resumed journal silently stopped
+    storing payloads and ``disclose`` then omitted ``payload``. Pass
+    ``store_payloads=False`` to resume without it (``disclose`` then
+    raises instead of omitting the payload).
 
     ``session="reuse"`` returns the log object this process already has
     open at ``path`` instead of resuming the journal again, which would
@@ -726,7 +736,10 @@ def open(  # noqa: A001
             if store_payloads and existing.payload_store_path() is None:
                 existing.enable_payload_store()
             return existing
-    if os.path.exists(path):
+    resuming = os.path.exists(path)
+    if store_payloads is None:
+        store_payloads = resuming and os.path.exists(f"{path}.payloads")
+    if resuming:
         if identity_seed is not None:
             log, _dropped = JournaledLog.resume_with_identity(path, identity_seed)
         else:

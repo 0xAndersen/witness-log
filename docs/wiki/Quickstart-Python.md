@@ -240,6 +240,10 @@ already shown the leaf is in the witnessed tree. Without
 the leaf and salt; with it, `agent.jsonl.payloads` holds every payload
 (`0600`; it is exactly what the tree was built not to hold, so protect it
 like the journal) and `forget(i)` zero-overwrites and drops its record.
+`witness_log.open(path)` on a journal that has that sidecar reattaches it
+(0.7.3+; before, a resumed journal stopped storing payloads and
+`disclose` silently left `payload` out); with `store_payloads=False` it
+stays detached and `disclose` raises rather than omit the payload.
 Payloads from `step` are RFC 8785 canonical JSON (`canonical_json`), so a
 verifier in any language can rebuild the bytes from the JSON value.
 
@@ -302,8 +306,11 @@ same one the Go module checksum database and Sigstore use). It holds one
 key and one fact per log it has seen: *the last head I cosigned*. When you
 send a new checkpoint it demands a **consistency proof** that the new tree
 extends the old one without rewriting anything, then cosigns. If you ever
-send a history that contradicts what it remembers, it refuses (`422`) and
-keeps the two signed roots as publishable evidence of equivocation.
+send a history that contradicts what it remembers, it refuses (`422`).
+Only a contradiction at the *same* size (two different roots for one
+tree size: a fork) leaves publishable evidence, the two signed roots; a
+longer history that rewrites what was cosigned is refused with `422` and
+no evidence file, so keep the head the witnesses cosigned yourself.
 
 **Why `409` is normal.** The first time a witness sees your log you send
 `add_checkpoint_body(0)` ("I have no prior head"). Later, the witness

@@ -109,14 +109,32 @@ credential onto the same calls; `x402.bind` and `vi.bind` wrap
 
 ```python
 ap2.dispute_export(log_b, [grant_index, receipt_index], "dispute-2026-10-12",
-    payloads={grant_index: mandate_bytes}, bindings=[report], dossier_json=witnessed_dossier)
+    journal_path="merchant.jsonl", bindings=[report], mandate=mandate,
+    include_dossier=False)    # only this payment's leaves leave the building
 ```
 
-Writes `dossier.json`, `disclosures.json` (leaf, payload and salt per index
-where available, so the counterparty can check each against `payload_hash`
-with `verify_disclosure`), `bindings.json` and `MANIFEST.sha256`. The
-bundle is self-contained: the receiving party verifies the dossier against
-their own trusted directory, checks the disclosures, and re-runs the bind.
+Pass the disputed payment's leaves only: the bundle discloses exactly the
+indices you give. It holds (all files `0600`):
+
+- `disclosures.json`: per index the leaf, and its payload and salt where
+  available (checked against `payload_hash` with `verify_disclosure`); for
+  a receipt, the opening `record_receipt` kept (`receipt_opening`:
+  settlement, `tx_ref`, `account`, nonce) with `settlement_verified`;
+- `slice.json`: the checkpoint with its cosignatures and only the disputed
+  leaves, each with an inclusion proof (`witness_log.verify_inclusion`),
+  when the log can prove inclusion at that checkpoint's size (the current
+  dossier; for an older witnessed head use the CLI's slice export);
+- `dossier.json`, the whole log (every other leaf as a salted commitment,
+  and every anchor's `anchor_url` in cleartext), unless
+  `include_dossier=False`;
+- `mandate.json`, the mandate as both sides hashed it, when `mandate=` is
+  given; `bindings.json`, the reports you pass; `MANIFEST.sha256`.
+
+The recipient verifies the checkpoint (or dossier) against their own
+trusted directory, checks the inclusion proofs and the disclosures, and
+recomputes the mandate hash from `mandate.json`. The bundle is not enough
+to re-run the bind: that needs the counterparty's dossier too, which the
+counterparty holds; `bindings.json` carries the report the exporter got.
 
 ## What this proves and does not
 

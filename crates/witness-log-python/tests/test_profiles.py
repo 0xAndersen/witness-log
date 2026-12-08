@@ -118,12 +118,13 @@ def test_record_receipt_proof_hashes_to_anchor_proof_hash(tmp_path):
     assert leaf["leaf_type"] == 7 and leaf["anchor_url"] == URL
     assert hashlib.sha256(leaf["anchor_proof_json"].encode()).hexdigest() == leaf["anchor_proof_hash"]
     proof = json.loads(leaf["anchor_proof_json"])
-    assert proof["chain_id"] == "eip155:8453" and proof["tx_ref"] == "0xabc" and proof["profile"] == "ap2"
+    assert proof["chain_id"] == "eip155:8453" and proof["profile"] == "ap2" and "tx_ref" not in proof and "account" not in proof
     assert proof["mandate_sha256"] == ap2.mandate_hash(MANDATE)
     assert "settlement" not in proof  # committed, not carried (0.7.3)
     opening = ap2.read_openings(b.path())[i]
     assert opening["settlement"] == SETTLEMENT
-    assert proof[ap2.SETTLEMENT_COMMITMENT] == ap2.settlement_commitment(SETTLEMENT, opening["nonce"])
+    assert opening["tx_ref"] == "0xabc" and opening["account"].startswith("eip155:8453:0x1111")
+    assert proof[ap2.SETTLEMENT_COMMITMENT] == ap2.settlement_commitment(SETTLEMENT, opening["nonce"], tx_ref="0xabc", account=opening["account"])
     _verified(b)
 
 
@@ -152,7 +153,8 @@ def test_a_receipt_keeps_the_settlement_out_of_every_dossier(tmp_path):
     ap2.dispute_export(b, [i], str(out), journal_path=b.path())
     rec = json.loads((out / "disclosures.json").read_text())[0]
     assert rec["settlement"] == CARD_SETTLEMENT and rec["settlement_verified"] is True
-    assert ap2.settlement_commitment(rec["settlement"], rec["settlement_nonce"]) == proof[ap2.SETTLEMENT_COMMITMENT]
+    assert ap2.settlement_commitment(rec["settlement"], rec["settlement_nonce"], tx_ref="auth_1") == proof[ap2.SETTLEMENT_COMMITMENT]
+    assert rec["receipt_opening"]["tx_ref"] == "auth_1"
     assert stat.S_IMODE(os.stat(out / "disclosures.json").st_mode) == 0o600
 
     # The opening can be erased (GDPR); the anchor stays, and verifies.
@@ -422,8 +424,8 @@ def test_dispute_export_bundle(tmp_path):
     rep = ap2.bind_profile_ap2(a.to_dossier_json(), b.to_dossier_json(), mandate=MANDATE)
     out = tmp_path / "dispute"
     manifest = ap2.dispute_export(b, [0, 1, 2, 3], str(out), journal_path=str(tmp_path / "merchant.jsonl"), payloads=payloads, bindings=[rep])
-    assert sorted(os.listdir(out)) == ["MANIFEST.sha256", "bindings.json", "disclosures.json", "dossier.json"]
-    assert set(manifest) == {"bindings.json", "disclosures.json", "dossier.json"}
+    assert sorted(os.listdir(out)) == ["MANIFEST.sha256", "bindings.json", "disclosures.json", "dossier.json", "slice.json"]
+    assert set(manifest) == {"bindings.json", "disclosures.json", "dossier.json", "slice.json"}
     for name, digest in manifest.items():
         assert hashlib.sha256((out / name).read_bytes()).hexdigest() == digest
     lines = (out / "MANIFEST.sha256").read_text().splitlines()
@@ -455,6 +457,52 @@ X402_PAYLOAD = {"x402Version": 2, "accepted": X402_REQ, "payload": {"signature":
 X402_SETTLE = {"success": True, "transaction": "0x" + "ab" * 32, "network": "eip155:8453", "payer": "0x3333333333333333333333333333333333333333"}
 
 
+def _customer(n):
+    payer = f"0x{n:040x}"
+    payload = {"x402Version": 2, "accepted": X402_REQ, "payload": {"signature": f"0xsig{n}", "authorization": {"from": payer}}}
+    settle = {"success": True, "transaction": "0x" + f"{n:02x}" * 32, "network": "eip155:8453", "payer": payer}
+    return payer, payload, settle
+
+
+def test_three_payments_under_two_mandates_bind_and_dispute_one_at_a_time(tmp_path):
+    """Through 0.7.2 x402.bind(mandate=m) failed as soon as a journal held a
+    second payment (every anchor had to name m), and every dossier, so
+    every dispute bundle, carried each customer's payer wallet, amount and
+    transaction in cleartext."""
+    client, server, C, S = _pair(tmp_path, ("client", "server"))
+    customers = [_customer(n) for n in (0xA1, 0xB2, 0xC3)]
+    mandates = [x402.mandate(X402_REQ, customers[0][1]), x402.mandate(X402_REQ, customers[1][1])]
+    for m in mandates:
+        x402.record_grant(client, m, counterparty=S)
+        x402.record_grant(server, m, counterparty=C, scope="granted_to_me")
+    anchors = [
+        x402.record_receipt(server, settle, anchor_url="https://facilitator.example/settlements", mandate=mandates[min(k, 1)])
+        for k, (_, _, settle) in enumerate(customers)
+    ]
+    dossier = _verified(server)
+    for payer, _, settle in customers:
+        assert payer not in dossier and settle["transaction"] not in dossier
+    for m, n in ((mandates[0], 1), (mandates[1], 2)):
+        rep = x402.bind(_verified(client), dossier, mandate=m)
+        assert rep["ap2"]["ok"], rep["ap2"]
+        assert rep["ap2"]["settlement_anchors"]["b"]["mandate_match"] == n
+    # A dispute about the first customer's payment: its leaves only.
+    out = tmp_path / "dispute-a1"
+    ap2.dispute_export(server, [0, anchors[0]], str(out), journal_path=server.path(), include_dossier=False, mandate=mandates[0])
+    assert sorted(os.listdir(out)) == ["MANIFEST.sha256", "bindings.json", "disclosures.json", "mandate.json", "slice.json"]
+    bundle = "".join(p.read_text() for p in out.iterdir())
+    assert customers[0][0] in bundle and customers[1][0] not in bundle and customers[2][0] not in bundle
+    assert (out / "mandate.json").read_bytes() == ap2.mandate_bytes(mandates[0])
+    sl = json.loads((out / "slice.json").read_text())
+    assert [l["index"] for l in sl["leaves"]] == [0, anchors[0]]
+    for leaf in sl["leaves"]:
+        p = sl["inclusion_proofs"][str(leaf["index"])]
+        assert wl.verify_inclusion(p["leaf_hash"], leaf["index"], sl["checkpoint"]["tree_size"], p["path"], sl["checkpoint"]["root_hash"])
+    disclosed = {d["index"]: d for d in json.loads((out / "disclosures.json").read_text())}
+    assert disclosed[anchors[0]]["settlement_verified"] is True
+    assert disclosed[anchors[0]]["receipt_opening"]["account"] == "eip155:8453:" + customers[0][0]
+
+
 def test_x402_profile_maps_onto_the_same_leaves(tmp_path):
     client, server, C, S = _pair(tmp_path, ("client", "server"))
     m = x402.mandate(X402_REQ, X402_PAYLOAD)
@@ -463,7 +511,9 @@ def test_x402_profile_maps_onto_the_same_leaves(tmp_path):
     i = x402.record_receipt(server, X402_SETTLE, anchor_url="https://explorer.example/tx/" + X402_SETTLE["transaction"], mandate=m)
     proof = json.loads(json.loads(server.leaves_json())[i]["anchor_proof_json"])
     assert proof["profile"] == "x402" and proof["chain_id"] == "eip155:8453"
-    assert proof["account"] == "eip155:8453:" + X402_SETTLE["payer"] and proof["tx_ref"] == X402_SETTLE["transaction"]
+    opening = ap2.read_openings(server.path())[i]  # payer and transaction: committed, not carried
+    assert opening["account"] == "eip155:8453:" + X402_SETTLE["payer"] and opening["tx_ref"] == X402_SETTLE["transaction"]
+    assert X402_SETTLE["payer"] not in server.to_dossier_json() and "tx_ref" not in proof
     rep = x402.bind(_verified(client), _verified(server), mandate=m)
     assert rep["ap2"]["ok"] and rep["bound"][0]["scope_hash"] == x402.mandate_hash(m)
     with pytest.raises(ValueError):

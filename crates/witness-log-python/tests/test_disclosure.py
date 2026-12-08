@@ -108,7 +108,7 @@ def test_payload_store_survives_resume_and_drops_redacted_records(tmp_path):
     log.close()
     # Simulate a crash between forget and the sidecar rewrite: the
     # redaction marker is in the journal, the payload record is not gone.
-    log = wl.open(p)
+    log = wl.open(p, store_payloads=False)  # without the store (the default before 0.7.3)
     assert log.forget(b) is True
     log.close()
     sidecar = pathlib.Path(p + ".payloads").read_text()
@@ -287,6 +287,30 @@ def test_canonical_json_never_raises_and_is_valid_json():
     assert wl.canonical_json({"b": 1, "a": [1, 2]}) == b'{"a":[1,2],"b":1}'
     assert json.loads(wl.canonical_json(float("nan"))) == "nan"
     assert wl.canonical_json({1: "x", "1": "y"}) == b'{"1":"y"}'
+
+
+def test_a_resumed_journal_reattaches_its_payload_store(tmp_path):
+    """Through 0.7.2 open() on an existing journal did not reattach
+    <path>.payloads, and disclose() then silently left the payload out."""
+    p = str(tmp_path / "j.jsonl")
+    log = wl.open(p, store_payloads=True)
+    i = log.append_intent(b'{"pay": 1}')
+    log.close()
+    log = wl.open(p)
+    assert log.payload_store_path() == p + ".payloads" and log.disclose(i)["payload"] == b'{"pay": 1}'
+    j = log.append_intent(b'{"pay": 2}')  # still stored after the resume
+    log.close()
+    log = wl.open(p, store_payloads=False)
+    with pytest.raises(ValueError, match="store_payloads=True"):
+        log.disclose(j)
+    log.close()
+    q = str(tmp_path / "plain.jsonl")
+    log = wl.open(q)
+    log.append_intent(b"x")
+    log.close()
+    log = wl.open(q)
+    assert log.payload_store_path() is None and "payload" not in log.disclose(0)  # never had a store
+    log.close()
 
 
 def _nested(n, leaf):
