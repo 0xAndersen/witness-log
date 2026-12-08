@@ -102,8 +102,8 @@ up like one, and move to the environment variable before anything leaves
 a laptop.
 
 ```sh
-export AGENT_KEY=$(python -c 'import os; print(os.urandom(32).hex())')
-export WITNESS_LOG_IDENTITY_SEED_ENV=AGENT_KEY
+export AGENT_SEED=$(python -c 'import os; print(os.urandom(32).hex())')
+export WITNESS_LOG_IDENTITY_SEED_ENV=AGENT_SEED
 ```
 
 ## Disclosure

@@ -91,8 +91,8 @@ from .witnessing import Witnesser, WitnessStatus, submit_round, witnessed_dossie
 #: The environment variable that names the environment variable holding
 #: the identity seed (32 bytes as 64 hex characters). Indirection so the
 #: secret itself can live under whatever name your secrets manager
-#: injects it as: ``WITNESS_LOG_IDENTITY_SEED_ENV=AGENT_KEY`` then
-#: ``AGENT_KEY=<64 hex>``.
+#: injects it as: ``WITNESS_LOG_IDENTITY_SEED_ENV=AGENT_SEED`` then
+#: ``AGENT_SEED=<64 hex>``.
 IDENTITY_SEED_ENV = "WITNESS_LOG_IDENTITY_SEED_ENV"
 
 

@@ -212,7 +212,7 @@ async def test_one_journal_per_process_no_reopen_per_call(tmp_path):
 async def test_identity_seed_env_seals_every_session(tmp_path):
     seed = os.urandom(32)
     ident = wl.WitnessLog.resume(seed, 0).identity_pubkey_hex()
-    env = {"WITNESS_LOG_IDENTITY_SEED_ENV": "AGENT_KEY", "AGENT_KEY": seed.hex()}
+    env = {"WITNESS_LOG_IDENTITY_SEED_ENV": "AGENT_SEED", "AGENT_SEED": seed.hex()}
     async with Client(_params(tmp_path, **env)) as client:
         a = _data(await client.call_tool("initialize_witness_chain", {"session_id": "a"}))
         b = _data(await client.call_tool("initialize_witness_chain", {"session_id": "b"}))

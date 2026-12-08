@@ -374,8 +374,8 @@ def test_sorted_json_is_the_pre_0_4_0_encoding():
 
 def test_identity_seed_env_seals_the_journal(tmp_path, monkeypatch):
     seed = os.urandom(32)
-    monkeypatch.setenv("AGENT_KEY", seed.hex())
-    monkeypatch.setenv(wl.IDENTITY_SEED_ENV, "AGENT_KEY")
+    monkeypatch.setenv("AGENT_SEED", seed.hex())
+    monkeypatch.setenv(wl.IDENTITY_SEED_ENV, "AGENT_SEED")
     p = str(tmp_path / "sealed.jsonl")
     log = wl.open(p)
     ident = log.identity_pubkey_hex()
@@ -384,10 +384,10 @@ def test_identity_seed_env_seals_the_journal(tmp_path, monkeypatch):
     header = pathlib.Path(p).read_text().splitlines()[0]
     assert seed.hex() not in header  # the seed is not in the journal
     assert wl.open(p).identity_pubkey_hex() == ident  # resumes through the env var
-    monkeypatch.delenv("AGENT_KEY")
+    monkeypatch.delenv("AGENT_SEED")
     with pytest.raises(ValueError, match="not set"):
         wl.open(p)
-    monkeypatch.setenv("AGENT_KEY", "zz")
+    monkeypatch.setenv("AGENT_SEED", "zz")
     with pytest.raises(ValueError, match="64 hex"):
         wl.open(p)
 

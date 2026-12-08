@@ -157,7 +157,7 @@ def _hashed(field: str, value: Any, raw: Optional[bytes]) -> Dict[str, Any]:
 def child_environment(environ: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """The environment the wrapped server is started with: the proxy's,
     minus the identity seed. ``WITNESS_LOG_IDENTITY_SEED_ENV`` names the
-    variable holding the raw seed (``AGENT_KEY=<64 hex>``); both are
+    variable holding the raw seed (``AGENT_SEED=<64 hex>``); both are
     removed, since the server under audit has no business signing as the
     log it is audited by. (These are the only secret-bearing variables
     witness-log reads; ``WITNESS_LOG_HOME``, ``WITNESS_LOG_CA_FILE`` and
