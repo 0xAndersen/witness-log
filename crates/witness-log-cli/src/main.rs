@@ -988,11 +988,13 @@ pub(crate) fn read_regular_file(path: &str, max: u64) -> std::io::Result<String>
         opts.custom_flags(libc::O_NONBLOCK);
     }
     #[cfg(not(unix))]
-    if !fs::metadata(path)?.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
+    {
+        if !fs::metadata(path)?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
     }
     let f = opts.open(path)?;
     if !f.metadata()?.is_file() {

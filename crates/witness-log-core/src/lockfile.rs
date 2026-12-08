@@ -274,7 +274,10 @@ mod sys {
     use std::io;
     use std::os::windows::io::AsRawHandle;
 
+    // OVERLAPPED. Only the offset fields are set here; the others belong
+    // to the system.
     #[repr(C)]
+    #[allow(dead_code)]
     struct Overlapped {
         internal: usize,
         internal_high: usize,
@@ -316,7 +319,7 @@ mod sys {
         // FILE_FLAG_OVERLAPPED completes the call synchronously.
         let ok = unsafe {
             LockFileEx(
-                f.as_raw_handle() as *mut c_void,
+                f.as_raw_handle(),
                 LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
                 0,
                 1,

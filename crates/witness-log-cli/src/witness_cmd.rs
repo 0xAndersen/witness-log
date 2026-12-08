@@ -10,14 +10,19 @@
 //!    authority) and the client gets a 500, never a cosignature. A
 //!    witness that cosigns, crashes and restarts with older state can be
 //!    walked onto a fork -- this is the one bug a witness must not have.
-//! 2. **One process per state directory.** A lock file stops two
-//!    witnesses sharing state (each would hold its own in-memory view
-//!    and could cosign two forks between them).
+//! 2. **One process per state directory.** A lock file, held with an OS
+//!    lock for the life of the process, stops two witnesses sharing state
+//!    (each would hold its own in-memory view and could cosign two forks
+//!    between them), whatever PIDs they have. And `witness.json` records
+//!    how far the key has cosigned, so a key started next to an older
+//!    `logs/` is refused.
 //! 3. **Serialized decisions.** All add-checkpoint handling runs under one
 //!    mutex, so reading a log's record, the size check and the persist are
 //!    atomic (spec: "to prevent a rollback race").
 //! 4. **Bounded everything.** See `http.rs` for request limits; open
-//!    enrollment is capped in total logs and per-client rate. Records are
+//!    enrollment is capped in total logs and per-client rate, `evidence/`
+//!    in bytes, files and per-client rate, and the state disk keeps a
+//!    reserve for logs already enrolled (`witness_limits.rs`). Records are
 //!    read on demand with a bounded cache (`witness_store.rs`), so startup
 //!    time and memory do not grow with the number of logs witnessed.
 //!
@@ -1103,9 +1108,10 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
                 return Response::text(503, "witness is at its log capacity\n").retry_after(3600);
             }
             // Known logs must always be able to advance: below the disk
-            // reserve no new log takes the space they need.
-            if let Some(why) = s.reserve.shortfall(&s.dir) {
-                eprintln!("not enrolling {origin}: {why}");
+            // reserve no new log takes the space they need. (Not logged per
+            // request: anyone can send new origins. /health and GET / say
+            // why.)
+            if s.reserve.shortfall(&s.dir).is_some() {
                 return Response::text(
                     503,
                     "witness is low on disk space; not enrolling new logs\n",
