@@ -2003,11 +2003,40 @@ mod retry_budget_tests {
             for s in listener.incoming() {
                 let Ok(mut s) = s else { continue };
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // Read the whole request before answering and closing: on
+                // Windows, closing with unread bytes resets the connection
+                // and the client sees WSAECONNABORTED instead of the 429.
+                let mut req = Vec::new();
                 let mut buf = [0u8; 8192];
-                let _ = s.read(&mut buf);
+                let body_len = loop {
+                    let Ok(n) = s.read(&mut buf) else { break None };
+                    if n == 0 {
+                        break None;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if let Some(end) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&req[..end]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        break Some((end + 4, len));
+                    }
+                };
+                if let Some((start, len)) = body_len {
+                    while req.len() < start + len {
+                        match s.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                }
                 let _ = s.write_all(
                     b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Length: 0\r\n\r\n",
                 );
+                let _ = s.shutdown(std::net::Shutdown::Write);
+                let _ = s.read(&mut buf);
             }
         });
         let key = SigningKey::from_bytes(&[3; 32]);
