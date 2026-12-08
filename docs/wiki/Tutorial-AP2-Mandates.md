@@ -197,11 +197,11 @@ Four things worth noticing:
   and only someone holding the nonce can tie it to the mandate.
 - **The receipt is an anchor, not a result.** `record_receipt` writes an
   `ExternalAnchor` leaf (SPEC §3.3) whose proof JSON names the rail
-  (`chain_id` in CAIP-2 form, `offchain:card` here), the transaction
-  reference and the mandate's hash, and commits to the settlement record
-  under a random nonce (`settlement_salted_sha256`) rather than carrying
-  it: the proof is in every dossier, and an anchor cannot be forgotten.
-  The settlement and nonce stay in `merchant.jsonl.receipts` (0600) for
+  (`chain_id` in CAIP-2 form, `offchain:card` here) and the mandate's
+  hash, and commits to the settlement record and the transaction
+  reference under a random nonce (`receipt_salted_sha256`) rather than
+  carrying them: the proof is in every dossier, and an anchor cannot be
+  forgotten. That opening stays in `merchant.jsonl.receipts` (0600) for
   the dispute bundle. The leaf commits to `SHA-256` of that exact JSON
   text, so a swapped receipt is detected by every verifier. `anchor_url`
   is where an auditor can re-fetch the settlement; it has to be `http(s)`
@@ -408,7 +408,7 @@ disclosed in full; leaf 0 (the grant) and leaf 3 (the receipt) carry their
 commitments in the leaf itself and need no payload. The receipt's record
 also carries the settlement and the nonce `record_receipt` kept, with
 `settlement_verified: true` when they recompute the proof's
-`settlement_salted_sha256`; the bundle's files are written `0600`. Running
+`receipt_salted_sha256`; the bundle's files are written `0600`. Running
 `bind_profile_ap2("shopper.json", "merchant-claim.json", mandate=...)`
 instead gives `exit 30`, `mandate_hash_equal: false`,
 `scope_not_widened: false`, `ok: false`.
