@@ -162,7 +162,7 @@ One line, any amd64 or arm64 host with Docker:
 
 ```sh
 docker run -d --name witness-log --restart unless-stopped -p 7380:7380 \
-  -v witness-log:/state -e WITNESS_ORG="Your Org" ghcr.io/0xandersen/witness-log:0.7.2
+  -v witness-log:/state -e WITNESS_ORG="Your Org" ghcr.io/0xandersen/witness-log:0.7.3
 docker logs witness-log                 # prints the directory entry
 curl -s http://127.0.0.1:7380/health    # ok
 ```
@@ -170,10 +170,10 @@ curl -s http://127.0.0.1:7380/health    # ok
 Run a version tag, never `:latest`, and upgrade on purpose. Release images
 from 0.7.3 on carry a build-provenance attestation from `docker.yml`;
 check it first, and to run exactly what you checked, use the digest it
-reports (`ghcr.io/0xandersen/witness-log:0.7.2@sha256:<digest>`):
+reports (`ghcr.io/0xandersen/witness-log:0.7.3@sha256:<digest>`):
 
 ```sh
-gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.2 --repo 0xAndersen/witness-log \
+gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.3 --repo 0xAndersen/witness-log \
   --signer-workflow 0xAndersen/witness-log/.github/workflows/docker.yml --deny-self-hosted-runners
 ```
 

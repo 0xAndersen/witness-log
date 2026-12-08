@@ -22,7 +22,7 @@ release**, never from this repository's `main`:
 
 1. Fork this repository.
 2. In your fork, make a branch at the release you want to run (the newest
-   release tag), e.g. `git switch -c witness v0.7.2 && git push -u origin
+   release tag), e.g. `git switch -c witness v0.7.3 && git push -u origin
    witness`, and move it only when you decide to upgrade to a newer tag.
 3. Open
    `https://render.com/deploy?repo=https://github.com/<you>/witness-log/tree/<branch>`
@@ -69,7 +69,7 @@ From a clone of this repository, with
 explains each step):
 
 ```sh
-git checkout v0.7.2            # a release tag (v0.7.2 or newer), not main
+git checkout v0.7.3            # a release tag (v0.7.3 or newer), not main
 cp deploy/fly/fly.toml fly.toml
 fly launch --copy-config --no-deploy --name yourorg-witness --region fra
 fly volumes create witness_state --size 1 --region fra
@@ -221,7 +221,7 @@ nothing is compiled or fetched from elsewhere instead.
 ```sh
 docker run -d --name witness-log --restart unless-stopped -p 127.0.0.1:7380:7380 \
   -v witness-log:/state -e WITNESS_ORG="Your Org" -e WITNESS_URL=https://witness.example.org \
-  -e WITNESS_BEHIND_PROXY=1 ghcr.io/0xandersen/witness-log:0.7.2
+  -e WITNESS_BEHIND_PROXY=1 ghcr.io/0xandersen/witness-log:0.7.3
 docker logs witness-log                  # the directory entry
 curl -s http://127.0.0.1:7380/health     # ok
 ```
@@ -240,13 +240,13 @@ from 0.7.3 on carry a build-provenance attestation from the project's
 [GitHub CLI](https://cli.github.com/), signed in):
 
 ```sh
-gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.2 --repo 0xAndersen/witness-log \
+gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.3 --repo 0xAndersen/witness-log \
   --signer-workflow 0xAndersen/witness-log/.github/workflows/docker.yml --deny-self-hosted-runners
 ```
 
 To pin exactly what you verified, run the image by digest:
-`ghcr.io/0xandersen/witness-log:0.7.2@sha256:<digest>` (the digest is in
-`docker buildx imagetools inspect ghcr.io/0xandersen/witness-log:0.7.2`
+`ghcr.io/0xandersen/witness-log:0.7.3@sha256:<digest>` (the digest is in
+`docker buildx imagetools inspect ghcr.io/0xandersen/witness-log:0.7.3`
 and in the attestation's output).
 
 Optional: `-e WITNESS_COMPUTE=hetzner`. The image is
@@ -269,7 +269,7 @@ the release's build provenance (required; needs `git` and the
 checksum both passed.
 
 ```sh
-VER=v0.7.2
+VER=v0.7.3
 ARCH=$(uname -m)                         # x86_64 or aarch64
 (
   set -euo pipefail
@@ -325,7 +325,7 @@ so you need no public IP or port forward:
 ```sh
 docker run -d --name witness-log --restart unless-stopped -p 127.0.0.1:7380:7380 \
   -v witness-log:/state -e WITNESS_ORG="Your Org" -e WITNESS_URL=https://witness.example.org \
-  -e WITNESS_BEHIND_PROXY=1 ghcr.io/0xandersen/witness-log:0.7.2   # a version tag; verify it as in path 2
+  -e WITNESS_BEHIND_PROXY=1 ghcr.io/0xandersen/witness-log:0.7.3   # a version tag; verify it as in path 2
 cloudflared tunnel login
 cloudflared tunnel create witness
 cloudflared tunnel route dns witness witness.example.org

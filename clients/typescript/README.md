@@ -29,7 +29,7 @@ note is removed, a package on npm with one of these names is not from this
 project: do not install it.
 
 ```sh
-git clone --depth 1 --branch v0.7.2 https://github.com/0xAndersen/witness-log
+git clone --depth 1 --branch v0.7.3 https://github.com/0xAndersen/witness-log
 cd witness-log/clients
 npm ci                        # the lockfile links the @witness-log packages to these folders
 npm run build -w typescript

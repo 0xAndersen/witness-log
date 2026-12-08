@@ -1,6 +1,6 @@
 # witness-log verify, as a GitHub Action:
 #
-#   - uses: 0xAndersen/witness-log@v0.7.2
+#   - uses: 0xAndersen/witness-log@v0.7.3
 #     with:
 #       dossier: dossier.json
 #       identity: ${{ vars.AGENT_IDENTITY }}
@@ -73,7 +73,7 @@ inputs:
     required: false
     default: not-witnessed
   version:
-    description: "witness-log release to run: `v0.6.1` or later, or `latest`. Empty: the action's own tag when it is a version (`uses: 0xAndersen/witness-log@v0.7.2`), otherwise the latest release. A release found as `latest` (not named by you) must carry build provenance, and its check cannot be turned off."
+    description: "witness-log release to run: `v0.6.1` or later, or `latest`. Empty: the action's own tag when it is a version (`uses: 0xAndersen/witness-log@v0.7.3`), otherwise the latest release. A release found as `latest` (not named by you) must carry build provenance, and its check cannot be turned off."
     required: false
     default: ""
   token:
@@ -111,7 +111,7 @@ outputs:
     description: Distinct independent operators among those receipts (WITNESSED needs 2).
     value: ${{ steps.verify.outputs.independent-operators }}
   version:
-    description: The witness-log release that ran, e.g. v0.7.2.
+    description: The witness-log release that ran, e.g. v0.7.3.
     value: ${{ steps.resolve.outputs.version }}
   provenance:
     description: "`verified` when the build-provenance attestation of SHA256SUMS was checked (release.yml, the tag's commit); `skipped` when verify-provenance was false."
@@ -171,14 +171,14 @@ runs:
         if [ -n "$v" ] && [ "$v" != latest ]; then
           given=$v
           case "$v" in v*) ;; *) v="v$v" ;; esac
-          [[ "$v" =~ $semver ]] || die "version '$given' is not a release tag such as v0.7.2 (or latest)"
+          [[ "$v" =~ $semver ]] || die "version '$given' is not a release tag such as v0.7.3 (or latest)"
           from="the version input"
         elif [ -z "$v" ] && [[ "$ref" =~ $semver ]]; then
           v=$ref
           from="the action ref"
         else
           v=$(latest_tag)
-          [[ "$v" =~ $semver ]] || die "could not resolve the latest witness-log release from the GitHub API; set the version input (for example version: v0.7.2)"
+          [[ "$v" =~ $semver ]] || die "could not resolve the latest witness-log release from the GitHub API; set the version input (for example version: v0.7.3)"
           from="the latest release"
           resolved=true
         fi

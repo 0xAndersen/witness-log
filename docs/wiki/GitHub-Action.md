@@ -9,7 +9,7 @@ are step outputs, and the job summary says in plain words what each check
 found.
 
 ```yaml
-- uses: 0xAndersen/witness-log@v0.7.2
+- uses: 0xAndersen/witness-log@v0.7.3
   with:
     dossier: dossier.json
     identity: ${{ vars.AGENT_IDENTITY }}
@@ -61,7 +61,7 @@ Empty inputs are left out of the command line, so the CLI's defaults apply.
 | `split-view-unsafe` | `true` when the result is WITNESSED but the cosigners are not a strict majority of the directory |
 | `valid-receipts` | valid witness receipts from your directory (`0` without a directory) |
 | `independent-operators` | distinct independent operators among them (WITNESSED needs 2) |
-| `version` | the CLI release that ran, e.g. `v0.7.2` |
+| `version` | the CLI release that ran, e.g. `v0.7.3` |
 | `provenance` | `verified` when the build-provenance check passed, `skipped` when `verify-provenance` was `false` |
 
 `verdict` is WITNESSED for both exit 0 and exit 11, as in the CLI; read
@@ -118,7 +118,7 @@ The job log has `verify`'s own output, exactly as the CLI prints it.
 ## Which CLI runs
 
 **Version.** `version` wins when set. Otherwise, when the action is used
-at a version tag (`uses: 0xAndersen/witness-log@v0.7.2`), the CLI of that
+at a version tag (`uses: 0xAndersen/witness-log@v0.7.3`), the CLI of that
 release runs, so pinning the action pins the verifier. With a branch, a
 commit SHA, or a local `uses: ./`, the latest release is resolved through
 the GitHub API. **If you pin the action to a commit SHA, set `version` as
@@ -165,7 +165,7 @@ skips the check on purpose, with a warning. You can run the same check
 yourself:
 
 ```sh
-VER=v0.7.2
+VER=v0.7.3
 COMMIT=$(git ls-remote https://github.com/0xAndersen/witness-log "refs/tags/$VER^{}" | cut -f1)
 [ -n "$COMMIT" ] || COMMIT=$(git ls-remote https://github.com/0xAndersen/witness-log "refs/tags/$VER" | cut -f1)
 gh attestation verify SHA256SUMS --repo 0xAndersen/witness-log \
@@ -220,7 +220,7 @@ jobs:
       verdict: ${{ steps.wl.outputs.verdict }}
     steps:
       - uses: actions/checkout@v7
-      - uses: 0xAndersen/witness-log@v0.7.2
+      - uses: 0xAndersen/witness-log@v0.7.3
         id: wl
         with:
           dossier: audit/dossier.json
@@ -248,7 +248,7 @@ Verify every dossier, never block, keep the report, and fail only on
 evidence that something is wrong with the record itself.
 
 ```yaml
-      - uses: 0xAndersen/witness-log@v0.7.2
+      - uses: 0xAndersen/witness-log@v0.7.3
         id: wl
         with:
           dossier: dossier.json
@@ -313,7 +313,7 @@ jobs:
             echo "head=$(tr '\n' ',' < prev/head.txt)" >> "$GITHUB_OUTPUT"   # one head per line
           fi
 
-      - uses: 0xAndersen/witness-log@v0.7.2
+      - uses: 0xAndersen/witness-log@v0.7.3
         id: wl
         with:
           dossier: dossier.json

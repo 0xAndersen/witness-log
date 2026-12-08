@@ -166,7 +166,7 @@ witness-log testnet down
 or a witness and prints the fix for each problem. Every subcommand and exit code:
 [CLI reference](docs/wiki/CLI-Reference.md).
 
-**CI.** `uses: 0xAndersen/witness-log@v0.7.2` verifies a dossier in a GitHub workflow and fails the job unless
+**CI.** `uses: 0xAndersen/witness-log@v0.7.3` verifies a dossier in a GitHub workflow and fails the job unless
 it is WITNESSED. [GitHub Action](docs/wiki/GitHub-Action.md).
 
 **Rust.** `witness-log-core` (log, journal, redaction, C2SP encoding) and `witness-log-network` (witnesses,
@@ -194,7 +194,7 @@ register unlock it for everyone. One line on any always-on box:
 ```sh
 docker run -d --name witness-log --restart unless-stopped -p 127.0.0.1:7380:7380 -v witness-log:/state \
   -e WITNESS_ORG="Your Org" -e WITNESS_URL=https://witness.example.org -e WITNESS_BEHIND_PROXY=1 \
-  ghcr.io/0xandersen/witness-log:0.7.2   # then TLS in front for WITNESS_URL; verify the image: docs/wiki/Operator-Onboarding.md
+  ghcr.io/0xandersen/witness-log:0.7.3   # then TLS in front for WITNESS_URL; verify the image: docs/wiki/Operator-Onboarding.md
 ```
 
 Or deploy one on your own account with one click, built from source with its state on a persistent
@@ -250,6 +250,6 @@ deploy/fly/       Fly.io config for one witness (render.yaml at the root is the 
 registry/         the public witness list (CI-validated) and directory builder
 ```
 
-Pre-1.0 (v0.7.2). Apache-2.0; see `LICENSE` and `NOTICE`. Spec changes go through RFCs in
+Pre-1.0 (v0.7.3). Apache-2.0; see `LICENSE` and `NOTICE`. Spec changes go through RFCs in
 [`docs/rfcs/`](docs/rfcs) and `GOVERNANCE.md`; vulnerability disclosure in `SECURITY.md`;
 [Contributing](docs/wiki/Contributing.md).

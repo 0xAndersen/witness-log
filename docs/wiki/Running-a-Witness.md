@@ -17,14 +17,14 @@ Render: from your fork, pinned to a release ([Operator onboarding](Operator-Onbo
 ```sh
 docker run -d --name witness-log --restart unless-stopped -p 127.0.0.1:7380:7380 \
   -v witness-log:/state -e WITNESS_ORG="Your Org" -e WITNESS_URL=https://witness.example.org \
-  -e WITNESS_BEHIND_PROXY=1 ghcr.io/0xandersen/witness-log:0.7.2
+  -e WITNESS_BEHIND_PROXY=1 ghcr.io/0xandersen/witness-log:0.7.3
 ```
 
 The witness listens on this machine only; the registry needs an
 `https://` URL, so put a TLS proxy in front for `WITNESS_URL` (Caddy:
 [`AGENT_OPERATOR.md` §4](https://github.com/0xAndersen/witness-log/blob/main/deploy/witness/AGENT_OPERATOR.md#4-put-tls-in-front)).
 A version tag, not `:latest`; check the image's build provenance first
-(`gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.2 --repo
+(`gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.3 --repo
 0xAndersen/witness-log`, full flags in [Operator onboarding](Operator-Onboarding#2-docker-one-line))
 and pin its `@sha256:` digest if you want exactly what you checked.
 

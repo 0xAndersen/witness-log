@@ -102,7 +102,7 @@ and `submit` handles it ([Witness protocol walkthrough](Witness-Protocol-Walkthr
 ## Your side, against the public registry
 
 ```sh
-git clone --depth 1 --branch v0.7.2 https://github.com/0xAndersen/witness-log && cd witness-log
+git clone --depth 1 --branch v0.7.3 https://github.com/0xAndersen/witness-log && cd witness-log
 witness-log directory build --out trusted.json           # the registry's entries at this tag
 jq '.witnesses | length' trusted.json                     # 0 today
 jq '.witnesses[] | {name, operator_org, url}' trusted.json   # read every entry before you trust it

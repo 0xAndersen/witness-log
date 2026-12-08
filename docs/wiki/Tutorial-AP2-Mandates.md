@@ -16,7 +16,7 @@ The recording uses the commerce profile helpers in
 x402 and Verifiable Intent shapes onto the same four calls.
 
 Time: 10 minutes. Needs `pip install witness-log` and
-`cargo install witness-log-cli --version 0.7.2` (0.7.1 or newer). Everything runs on localhost.
+`cargo install witness-log-cli --version 0.7.3` (0.7.1 or newer). Everything runs on localhost.
 The output below is real, from a v0.3.6 checkout; hashes and keys differ on
 your run.
 

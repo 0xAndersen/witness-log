@@ -1,5 +1,161 @@
 # Changelog
 
+## 0.7.3 — 2026-12-08
+
+A security release from a full outside audit of 0.7.2: eight independent
+reviews (verifiers, servers, Python and MCP, the Go and JavaScript clients,
+CI and releases, deployment, the browser verifier and docs, and the
+history and packages for secrets), each finding reproduced before it was
+fixed. Upgrade if you verify dossiers, run a witness, or use the hook, MCP
+server or commerce profiles. No secret, key or token was found in the
+history or in any published package.
+
+### Verdicts that change (lower only)
+
+- **A log operator's own witnesses no longer make a split view look
+  safe.** `split_view_resistant` already needed the dossier's direct
+  receipts to be a majority of the directory. When the subject is known
+  (`--subject-org`, or the log's own key is listed in the directory), they
+  must now also be a majority of the witnesses the subject does not run.
+  Before, an operator running about a third of a directory could get exit
+  0 on two conflicting histories. Such dossiers now exit 11. Rust, Go and
+  TypeScript agree; corpus 15 has the cases. Naming a subject can still
+  only lower a verdict.
+- C2SP signed notes without a final newline, or over 64 KiB, are refused
+  everywhere (evidence, add-checkpoint, fleet anchors, `c2sp verify`), and
+  a vkey whose key ID does not match its name and key is refused.
+- Go: a receipt with `"c2sp_origin": ""` is a C2SP receipt (with a wrong
+  origin), as in Rust and TypeScript. Operator labels fold with a pinned
+  Unicode 17.0 table in all three verifiers, so the count of independent
+  operators no longer depends on the toolchain that built a release.
+- `WitnessPolicy` (Rust library) judges freshness by independent
+  operators' receipts only, the k-th newest for k independent operators.
+  `compare_checkpoints` no longer calls a proven prefix a rollback.
+
+### Witness, journal and fleet servers
+
+- **One state directory, one process.** Locks are OS locks (`flock`,
+  `LockFileEx`) held for the process's life, with a per-process token.
+  Two containers on one volume, both PID 1, could both serve and cosign
+  two roots for one size with one key; the second is now refused. The same
+  lock guards the journal, the fleet and the Python `WitnessService`. The
+  Docker entrypoint takes its lock for `witness serve` arguments too, and
+  the compose file no longer bypasses it.
+- **A restored backup cannot make a witness equivocate.** `witness.json`
+  records how far the key has cosigned; `serve` refuses to start when
+  `logs/` is behind it (`--i-restored-from-backup-and-accept-the-risk`
+  overrides once).
+- **A full disk no longer stops cosigning for known logs.** Evidence is
+  capped (`--max-evidence-mib 64`, `--max-evidence-files 10000`) and
+  rate-limited (`--evidence-rate 60`); below `--min-free-mib 64` or
+  `--min-free-inodes 4096` new logs and new evidence are refused and known
+  logs still advance. `/health` answers 503 `degraded: …` then, and after a
+  failed state write. The platform configs check `/` instead and cap logs
+  at 50,000 on 1 GB volumes.
+- **Behind a proxy, limits apply per client.** `--trusted-proxy <CIDR>`
+  (repeatable) reads the client from `X-Forwarded-For` or
+  `--client-ip-header fly-client-ip`, only when the peer is trusted.
+  Enrollment and evidence limits key IPv6 on /48. The systemd units and
+  `fleet.py --behind-proxy` trust the local proxy.
+- `journal serve` reads only directories the operator listed
+  (`--directory`, repeatable), refuses non-regular files and bounds its
+  error text; `/submit` no longer holds the journal's lock during network
+  I/O, and each witness gets 120 s in total.
+- `fleet serve` proofs are O(log² n). The HTTP client refuses control
+  characters and spaces in URLs. `witness add-log` takes the lock and
+  refuses a vkey that is not the one a canonical origin names. Seeds are
+  read into zeroized buffers.
+- Signed-note parsing is linear: 600 KB of blank lines took 30 s, now
+  milliseconds, and notes are capped before parsing.
+
+### Python, MCP server, hooks and commerce profiles
+
+- **The hook daemon no longer runs code from the project directory.**
+  Autostart ran `python -m witness_log.hookd` from the host's working
+  directory, so a cloned repository's `json.py` or `tempfile.py` ran inside
+  the long-lived daemon. It now starts from `/` with `PYTHONSAFEPATH=1` and
+  absolute paths. Docs recommend the `witness-log-mcp` script over
+  `python -m`.
+- **MCP sessions are isolated.** `--session` / `WITNESS_LOG_MCP_SESSIONS`
+  pins which sessions a server serves; reserved names are refused; a
+  second process cannot open a session another holds; redaction needs the
+  session opened in this process. Caller-supplied witness directories are
+  refused before any DNS lookup unless the operator allows them
+  (`--allow-caller-directories`).
+- **Payment receipts no longer publish settlement data.** A receipt's
+  anchor proof carried the whole settlement (card digits, cardholder,
+  wallet, amount, transaction hash) in cleartext in every dossier, for
+  every customer, and could not be forgotten. It now carries a salted
+  commitment; the opening stays in `<journal>.receipts` (0600) and is
+  erasable. Dispute bundles disclose only the disputed payment and add a
+  slice and the mandate. Receipts made by 0.7.2 still verify and bind.
+  `x402.bind(mandate=…)` checks only that mandate's payments.
+- Exact hashing: `canonical_json` encodes any depth exactly (nesting below
+  200 levels used to collapse to one string, so different tool arguments
+  could hash the same), and refuses NaN in strict mode.
+- Files are written through exclusive, unpredictable temp names with mode
+  0600; dispute bundles are 0600.
+- Framework adapters drop a kept payload when its leaf is forgotten and cap
+  kept payloads at 64 MiB.
+- Hook: a too-long socket path or a failed daemon start is reported with
+  the daemon's own log; `submit` is ok only when the minimum cosigned;
+  `--expect-identity` refuses to record under another identity; `install`
+  prints the absolute script path and says that without `--strict` the hook
+  fails open. A resumed `open()` reattaches its payload store.
+
+### JavaScript clients (not on npm yet)
+
+- Node `submit` follows no redirects and reads at most 64 KiB from a
+  witness. The AI SDK middleware records a prompt's tool result only for a
+  call this instance saw. The scaffolder's `verify.mjs` parses strictly with
+  the CLI's flags and exit codes, `--install` works on Windows, and the
+  scaffolder refuses to name the unpublished npm packages (`--local` is
+  required until they are published).
+
+### Browser verifier
+
+- A file that fails to load no longer leaves the previous verdict on
+  screen; changing any input hides the result. A junk receipt can no
+  longer leave stale sections under a new verdict, and integers above 2^53
+  reach the page exactly. File names, parse errors and table cells are
+  escaped and isolated against bidi spoofing; the page enforces Trusted
+  Types.
+
+### Releases, CI and deployment
+
+- **The GitHub Action always checks provenance for a version it resolved
+  itself** (SHA pins, `@main`, `latest`), runs v0.6.1 or later only, and
+  fails when it cannot check (opt out only with a named version and
+  `verify-provenance: false`).
+- **Releases are tied to their tag.** Every verifier binds the attestation
+  to the tag's commit (`--source-digest`). `release.yml` runs only from
+  main, refuses an existing tag or release, and gates publishing on
+  cargo-deny and the test suite. Each release carries a Sigstore bundle
+  (`witness-log-<tag>.sigstore.json`) that cosign or sigstore-python check
+  without a GitHub login; images carry their own attestation and are built
+  from the tag. `publish-crates.yml` uses crates.io Trusted Publishing once
+  the owner enables it on crates.io (it falls back to the token until then).
+- cloud-init installs one published release, binary and unit pinned by
+  SHA-256, with Caddy pinned too; a failed download stops instead of
+  falling back to `curl | sh` as root. Systemd units are hardened
+  (`systemd-analyze security` 4.2 → 1.3). `.dockerignore` excludes keys and
+  `.env` files in subdirectories.
+- Bot commits are authored by github-actions[bot], not the maintainer;
+  the status job runs every 6 hours. Pages uploads the verifier from a job
+  that runs no test tooling. CODEOWNERS covers releases, deploy and the
+  registry. Dependabot covers cargo, npm, Go, pip and Docker weekly;
+  cargo-deny runs weekly.
+
+### Docs
+
+- The npm packages are not published: every npm instruction now builds
+  from a release tag, and says so. `AGENT_SEED` (private) and
+  `AGENT_IDENTITY` (public) replace the ambiguous `AGENT_KEY`. Install
+  snippets stop on a failed check. A new
+  [operator charter](docs/wiki/Operator-Charter.md) says what a
+  cosignature means and what each side commits to. Corrections to claims
+  that overstated what the code does.
+
 ## 0.7.2 — 2026-12-08
 
 A dependency release. No verdict, exit code, leaf encoding or wire format

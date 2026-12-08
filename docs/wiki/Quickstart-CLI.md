@@ -29,7 +29,7 @@ checksum proves your archive is the one it lists. Each step runs only if
 the one before it passed (needs the [GitHub CLI](https://cli.github.com)):
 
 ```sh
-v=v0.7.2 t=x86_64-unknown-linux-gnu    # or aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
+v=v0.7.3 t=x86_64-unknown-linux-gnu    # or aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 gh release download "$v" --repo 0xAndersen/witness-log -p SHA256SUMS -p "witness-log-$v-$t.tar.gz" &&
 gh attestation verify SHA256SUMS --repo 0xAndersen/witness-log \
   --signer-workflow 0xAndersen/witness-log/.github/workflows/release.yml \

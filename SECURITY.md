@@ -65,7 +65,7 @@ with git, not from the release; releases are cut by dispatching
 digest is the check that matters):
 
 ```sh
-VER=v0.7.2
+VER=v0.7.3
 COMMIT=$(git ls-remote https://github.com/0xAndersen/witness-log "refs/tags/$VER^{}" | cut -f1)
 [ -n "$COMMIT" ] || COMMIT=$(git ls-remote https://github.com/0xAndersen/witness-log "refs/tags/$VER" | cut -f1)
 gh attestation verify SHA256SUMS --repo 0xAndersen/witness-log \
