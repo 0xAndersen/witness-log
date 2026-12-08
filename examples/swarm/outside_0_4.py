@@ -1025,6 +1025,8 @@ def main() -> int:
     ap.add_argument("--operator-serve-seconds", type=int, default=20)
     ap.add_argument("--agent-witness-base-port", type=int, default=21000)
     ap.add_argument("--only", help="comma-separated personas")
+    ap.add_argument("--weights", help="JSON file of {persona: weight} replacing the default mix for the personas it names "
+                                      "(0 leaves a persona out), e.g. to weight the swarm toward a market segment")
     ap.add_argument("--report-only", action="store_true", help="rebuild REPORT.md from the JSONL files in --out")
     ap.add_argument("--inject-fault", choices=base.FAULTS, help="self-test of the gate (see outside.py); the run must exit non-zero")
     args = ap.parse_args()
@@ -1044,6 +1046,18 @@ def main() -> int:
         meta = json.load(open(os.path.join(out, "run.json")))
         crashed, failed_ops, failed_expectations = report(out, meta["cfg"], meta["elapsed"])
         return min(99, crashed + failed_expectations + (1 if failed_ops else 0))
+    if args.weights:
+        mix = json.load(open(args.weights))
+        unknown = sorted(set(mix) - set(PERSONAS))
+        if unknown:
+            ap.error(f"--weights names unknown personas: {', '.join(unknown)}")
+        if any(not isinstance(w, (int, float)) or w < 0 for w in mix.values()):
+            ap.error("--weights values must be numbers >= 0")
+        WEIGHTS.update(mix)
+        for name in [k for k, w in WEIGHTS.items() if w == 0]:
+            del WEIGHTS[name]
+        if not WEIGHTS:
+            ap.error("--weights leaves no persona with a weight above 0")
     personas = assign_personas(args.agents)
     if args.only:
         keep = set(args.only.split(","))
