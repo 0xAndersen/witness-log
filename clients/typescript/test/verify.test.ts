@@ -28,6 +28,7 @@ import {
   verifyEquivocationProof,
   parseEvidence,
   parseKnownHead,
+  validateLeaf,
   type Dossier,
   type Leaf,
   type WitnessDirectory,
@@ -372,7 +373,7 @@ describe("corpus 15: evidence items, known heads and labels (security review of 
       assert.equal(r.report.quorum?.valid_receipts ?? null, e.valid_receipts, c.name);
       assert.equal(r.report.quorum?.distinct_independent_operators ?? null, e.independent_operators, c.name);
     }
-    assert.deepEqual([...exits].sort((a, b) => a - b), [2, 10, 11, 20, 30, 40]);
+    assert.deepEqual([...exits].sort((a, b) => a - b), [0, 2, 10, 11, 20, 30, 40]);
   });
 
   it("F1: a proof as witness serve writes it counts, as in the reference", () => {
@@ -818,5 +819,57 @@ describe("parseJsonExact builds only what a dossier reads", () => {
     assert.throws(() => parseJsonExact('{"a":{"b":{}}}', { fields: {} }, 2), /nested deeper than 2/);
     assert.deepEqual(parseJsonExact('["\\"[[[["]', "all", 1), ['"[[[[']);
     assert.equal(MAX_DOSSIER_DEPTH, 1000);
+  });
+});
+
+describe("outside audit of 0.7.2", () => {
+  // The cross-language vectors (split view with the subject's witnesses,
+  // notes at the size cap and without a final newline, "c2sp_origin": "")
+  // are in corpus 15 above; these are the parts a corpus file cannot carry.
+  const v15 = corpus("15_evidence_and_args.json");
+  const bare = v15.evidence.bare;
+
+  it("F2: hostile notes are refused in linear time (600 KB took 30 s through 0.7.2)", () => {
+    const sig = (bare.earlier_note as string).split("\n\n")[1];
+    for (const note of [
+      "\n".repeat(600_000) + "x\n",
+      "t\n" + "\n\nt".repeat(200_000) + "\n" + sig,
+      "\n".repeat(60_000) + "x\n", // under the size cap: parsed, still fast
+      "\n".repeat(4 << 20) + "x\n",
+    ]) {
+      const start = performance.now();
+      assert.equal(verifyEquivocationProof({ ...bare, earlier_note: note }), false);
+      const took = performance.now() - start;
+      assert.ok(took < 200, `${note.length} characters took ${took.toFixed(0)} ms`);
+    }
+    assert.equal(verifyEquivocationProof(bare), true);
+  });
+
+  it("F2: the separator is the last blank line with content after it", () => {
+    const [text, sig] = (bare.earlier_note as string).split("\n\n");
+    const ok = (earlier: string) => verifyEquivocationProof({ ...bare, earlier_note: earlier });
+    assert.equal(ok(`${text}\n\n${sig}`), true);
+    assert.equal(ok(`${text}\n\n${sig}\n\n`), true, "blank lines after the signatures");
+    assert.equal(ok(`${text}\n\n${sig.replace(/\n$/, "")}`), false, "no final newline");
+    assert.equal(ok(`${text}\n\n${sig}x\n`), false, "trailing data");
+    assert.equal(ok(`${text}\n\n`), false, "no signatures");
+    assert.equal(ok(`${text}\n\n${sig}\n${sig}`), false, "a blank line between signature lines");
+  });
+
+  it("D: leaf tags are own properties, never inherited ones", () => {
+    const h = corpus("07_handoff_attestation.json").sent_leaf.leaf as Leaf;
+    assert.equal(validateLeaf(h, Number(h.index)), null);
+    for (const bad of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      const leaf = { ...h, handoff_direction: bad } as unknown as Leaf;
+      assert.match(validateLeaf(leaf, Number(h.index)) ?? "", /handoff_direction/, bad);
+      assert.notEqual(bytesToHex(leafCanonicalBytes(leaf)), bytesToHex(leafCanonicalBytes(h)), bad);
+    }
+    const a = corpus("08_authorization_event.json") as Record<string, unknown>;
+    const auth = Object.values(a)
+      .map((v) => (typeof v === "object" && v !== null ? (v as { leaf?: Leaf }).leaf : undefined))
+      .find((l): l is Leaf => l !== undefined && l.authorization_event_kind != null)!;
+    assert.equal(validateLeaf(auth, Number(auth.index)), null);
+    const inherited = { ...auth, authorization_event_kind: "constructor" } as unknown as Leaf;
+    assert.match(validateLeaf(inherited, Number(auth.index)) ?? "", /authorization_event_kind/);
   });
 });

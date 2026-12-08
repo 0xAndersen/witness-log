@@ -555,8 +555,8 @@ mod tests {
         let ok = VerifierKey::for_ed25519("example.org/log", &vk).encode();
         assert_eq!(log_from_vkey(&ok).unwrap().origin, "example.org/log");
         // A witness key, not a log key.
-        let mut cos = VerifierKey::for_ed25519("w.example.org", &vk);
-        cos.sig_type = SIG_TYPE_COSIGNATURE_V1;
+        let cos = VerifierKey::for_cosignature("w.example.org", &vk);
+        assert_eq!(cos.sig_type, SIG_TYPE_COSIGNATURE_V1);
         assert!(log_from_vkey(&cos.encode()).unwrap_err().contains("0x04"));
         // An agent origin that names another key.
         let liar = VerifierKey::for_ed25519(&canonical_origin(&other), &vk).encode();

@@ -44,7 +44,7 @@ strong result on both.
 | **Post-quantum cryptanalysis** | A future adversary with a cryptographically-relevant quantum computer breaks Ed25519. | **Not currently mitigated**, but the wire format's `sig_alg` field (SPEC.md §6) is designed so a PQ-safe signature scheme can be introduced without invalidating the format or breaking historical checkpoints signed under Ed25519. Migration itself is not yet designed. |
 | **Silent handoff tampering** | A transport or intermediary between two agents alters context/state in transit during a handoff. | **Detected**, if and only if both agents independently log a HandoffAttestation (SPEC.md §3.1) and someone later runs `verify_handoff_binding`. A mismatch in `handoff_state_hash` is directly visible. If only one side logs a handoff, `witness-log bind` on the two dossiers reports the unmatched leaf (each leaf binds at most once, so a handoff logged twice on one side and once on the other is reported too). **Not detected** if the other party has no log to compare against, if the tampering happens before either side computes its hash (e.g. a compromised sender that never saw the real content to begin with), or if the comparison is simply never run. |
 | **Misattributed or falsely-widened authorization claims** | A grantee later claims a broader scope than was actually granted, or a delegation is misattributed to the wrong party. | **Detected**, if and only if both the granter and grantee independently log an AuthorizationEvent (SPEC.md §3.2) and someone runs `verify_authorization_binding` — a scope-hash or counterparty mismatch fails the check. **Not detected or enforced in any other sense**: WitnessLog never evaluates whether a claimed scope is reasonable, never checks it against a real authorization system's state. If only one side logs an event, or logs it more times than the other (a re-grant after a revocation, say), `witness-log bind` on the two dossiers reports the leaf that binds to nothing, whichever dossier comes first; there is no protection at all when the other party has no log to compare against. |
-| **Backdated or forward-dated checkpoint** | Operator sets `checkpoint.timestamp_ms` to any value — it's self-signed by the party being verified, not independently attested. | **Not prevented by the checkpoint field alone.** `WitnessPolicy::evaluate`'s staleness check prefers `newest_trusted_witness_ms` — the newest timestamp from a receipt scored against the caller's trusted directory — over `checkpoint.timestamp_ms` whenever a witness-corroborated value exists, since a dishonest operator cannot backdate a timestamp an independent third party countersigned. **No protection at all** when no trusted directory or witness receipts are supplied (the `Unanchored` case) — the fallback is the self-asserted checkpoint timestamp, and the resulting policy error message says so explicitly. |
+| **Backdated or forward-dated checkpoint** | Operator sets `checkpoint.timestamp_ms` to any value — it's self-signed by the party being verified, not independently attested. | **Not prevented by the checkpoint field alone.** `WitnessPolicy::evaluate`'s staleness check prefers a witness-corroborated time over `checkpoint.timestamp_ms` whenever one exists: the k-th newest of the independent operators' receipt times (each operator's newest receipt scored against the caller's trusted directory), with k = max(1, `min_independent_operators`), since a dishonest operator cannot backdate a timestamp k independent third parties countersigned. Through 0.7.2 it took `newest_trusted_witness_ms`, the newest of any counted receipt, so a fresh receipt from the subject's own (or a project-operated) witness made a week-old head pass a 10-minute maximum age (outside audit of 0.7.2, F3). `newest_trusted_witness_ms` is still reported and is not a freshness bound on its own. **No protection at all** when no trusted directory or witness receipts are supplied (the `Unanchored` case) — the fallback is the self-asserted checkpoint timestamp, and the resulting policy error message says so explicitly. |
 
 ## Witness independence — the load-bearing assumption
 
@@ -110,12 +110,21 @@ this out among honest witnesses is a strict majority: when counted
 receipts exceed half the directory, any two gate-satisfying sets overlap
 in at least one witness, and that witness refused the second history.
 The default `--threshold 0.66` is a majority; `--threshold 0.5`, or
-`--min-witnesses N` with `N <= directory/2`, is not. The verifier reports
+`--min-witnesses N` with `N <= directory/2`, is not. The argument needs
+the shared witness to be honest, and the log's own operator's witnesses
+are not: they would cosign both histories. So when the verifier knows the
+subject (`--subject-org`, or the log's key listed in the directory), the
+receipts must also be a strict majority of the witnesses the subject does
+not run; through 0.7.2 three of seven witnesses run by the log's operator
+plus two disjoint pairs of the other four made two conflicting 5-of-7
+dossiers that both exited 0 (outside audit of 0.7.2, F1). The verifier reports
 `split_view_resistant` and `split_view_unsafe` for the dossier in hand and
 warns when the gate itself permits a split; since 0.5.0 `witness-log
 verify` exits 11 (not 0) for a WITNESSED dossier whose cosigners are not a
 strict majority of the directory, unless the caller passes
-`--allow-sub-majority` (RFC-0002). It cannot see the other dossier. Two
+`--allow-sub-majority` (RFC-0002), or whose cosigners outside the
+subject's own witnesses are not a strict majority of the witnesses the
+subject does not run. It cannot see the other dossier. Two
 copies in hand are compared with `witness-log diff`, and a split view is
 still equivocation under one key: the two dossiers together are the
 evidence (`diff` exits 30), and a head from one passed to `verify` of the
@@ -247,7 +256,9 @@ Several outputs of this project are accusations — "this log equivocated",
 is worse than a missed one, because it will be acted on. Every such
 output therefore requires that everything it rests on is signed by the
 accused log and self-consistent: `diff` and `compare_checkpoints` verify
-both checkpoints' signatures and that each copy's leaves reproduce its own
+both checkpoints' signatures (and `compare_checkpoints` never calls a
+smaller head a rollback when the supplied consistency proof shows it is a
+prefix of the larger, whatever their timestamps) and that each copy's leaves reproduce its own
 root before calling a difference equivocation; a witness records
 equivocation only when it holds two log-signed roots for one size; a
 silence proof requires a log-signed `WriteReceipt` naming the exact event,
@@ -296,8 +307,8 @@ expected, from somewhere the dossier's author does not control) ties the
 verdict to a party: without it, WITNESSED means independent operators
 cosigned *a* log, not *whose*, and the CLI says so. A gate passes both.
 Timestamps in leaves and checkpoints are self-asserted; a verifier that
-cares about time uses the witnesses' `witnessed_at_ms` (`WitnessPolicy`
-does), and a leaf whose timestamp was edited after signing fails
+cares about time uses the independent witnesses' `witnessed_at_ms`
+(`WitnessPolicy` does), and a leaf whose timestamp was edited after signing fails
 structural validation and reads as INVALID like any other alteration.
 
 ## Reporting an issue with this model

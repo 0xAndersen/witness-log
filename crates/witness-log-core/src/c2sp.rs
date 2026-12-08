@@ -179,13 +179,22 @@ impl VerifierKey {
         let name = parts.next().ok_or(C2spError::MalformedVkey)?;
         let id_hex = parts.next().ok_or(C2spError::MalformedVkey)?;
         let b64 = parts.next().ok_or(C2spError::MalformedVkey)?;
-        if name.is_empty() {
+        if !is_valid_key_name(name) {
             return Err(C2spError::MalformedVkey);
         }
         let id_bytes = hex::decode(id_hex).map_err(|_| C2spError::MalformedVkey)?;
         let id: [u8; 4] = id_bytes.try_into().map_err(|_| C2spError::MalformedVkey)?;
         let material = Base64::decode_vec(b64).map_err(|_| C2spError::MalformedVkey)?;
         let (&sig_type, public_key) = material.split_first().ok_or(C2spError::MalformedVkey)?;
+        // The key ID is a hash of the name, type and key (signed-note
+        // §Signatures); a vkey whose ID is anything else names no key, as
+        // golang.org/x/mod/sumdb/note's NewVerifier rejects it. Before 0.7.3
+        // any 4 bytes were accepted here, and a signature line carrying the
+        // same wrong ID then matched this key. The Go verifier applies the
+        // same rule (ParseVerifierKey).
+        if key_id(name, sig_type, public_key) != id {
+            return Err(C2spError::MalformedVkey);
+        }
         Ok(Self {
             name: name.to_string(),
             id,
@@ -325,42 +334,57 @@ impl SignedNote {
         Ok(out)
     }
 
+    /// Parse a note: the text is everything before the LAST empty line
+    /// that has a non-empty line after it, and every non-empty line after
+    /// that one is a signature line (empty lines after the last signature
+    /// are tolerated). The note must end with a newline: signed-note
+    /// §Format ends every signature line with one, and
+    /// golang.org/x/mod/sumdb/note rejects a note without it. Through
+    /// 0.7.2 a missing final newline was accepted here and by the Go and
+    /// TypeScript verifiers; all three now refuse it.
+    ///
+    /// Linear in the note's length. Through 0.7.2 every empty line
+    /// rescanned the rest of the note, so 64k blank lines took a second
+    /// and a 200 KB evidence note fifteen (outside audit of 0.7.2, F2);
+    /// the separator is now found in one pass, with exactly the old
+    /// acceptance rule (`tests::one_pass_parse_matches_the_0_7_2_rule`).
     pub fn parse(raw: &str) -> Result<Self, C2spError> {
         Self::check_characters(raw)?;
         // "the text is separated from the signatures by the LAST empty
         // line in the note" -- note text may itself contain empty lines,
-        // so scanning for the first blank line would truncate it.
-        let lines: Vec<&str> = raw.split('\n').collect();
-        let mut separator: Option<usize> = None;
-        for (i, line) in lines.iter().enumerate() {
-            if !line.is_empty() {
-                continue;
-            }
-            // A trailing empty element from the final newline isn't a
-            // separator; only a blank line with content after it is.
-            // `get` rather than slicing: `raw` is untrusted input and a
-            // parser that can panic on it is a denial-of-service hole,
-            // not just a bug.
-            let has_content_after = lines
-                .get(i.saturating_add(1)..)
-                .map(|rest| rest.iter().any(|l| !l.is_empty()))
-                .unwrap_or(false);
-            if has_content_after {
-                separator = Some(i);
-            }
+        // so scanning for the first blank line would truncate it. Trailing
+        // newlines are not separators: only a blank line with content
+        // after it is. In what is left (which ends in a non-empty line, or
+        // is empty), that blank line is the last "\n\n" -- its second
+        // byte ends the blank line, and the text is everything up to and
+        // including its first -- or, failing that, a leading "\n" (a blank
+        // first line, whose text is the lone newline the 0.7.2 rule gave).
+        let body = raw.trim_end_matches('\n');
+        if body.is_empty() {
+            return Err(C2spError::MissingSeparator);
         }
-        let sep = separator.ok_or(C2spError::MissingSeparator)?;
-        let mut text = lines
-            .get(..sep)
-            .ok_or(C2spError::MissingSeparator)?
-            .join("\n");
-        text.push('\n');
+        let (text, signature_block) = match body.rfind("\n\n") {
+            Some(at) => (
+                body.get(..=at).ok_or(C2spError::MissingSeparator)?,
+                body.get(at.saturating_add(2)..)
+                    .ok_or(C2spError::MissingSeparator)?,
+            ),
+            None => match body.strip_prefix('\n') {
+                Some(rest) => ("\n", rest),
+                None => return Err(C2spError::MissingSeparator),
+            },
+        };
+        if !raw.ends_with('\n') {
+            return Err(C2spError::MalformedSignature(
+                "the last signature line has no final newline".into(),
+            ));
+        }
+        let text = text.to_string();
 
         let mut signatures = Vec::new();
-        let signature_lines = lines
-            .get(sep.saturating_add(1)..)
-            .ok_or(C2spError::NoSignatures)?;
-        for line in signature_lines.iter().filter(|l| !l.is_empty()) {
+        // No empty line is left in `signature_block`: the separator is the
+        // last one and trailing newlines were trimmed.
+        for line in signature_block.split('\n') {
             if signatures.len() >= MAX_SIGNATURES {
                 return Err(C2spError::MalformedSignature(format!(
                     "more than {MAX_SIGNATURES} signature lines"
@@ -688,13 +712,180 @@ mod tests {
 
         let vkey = VerifierKey {
             name: "example.com/plus-test".into(),
-            id: [0xDE, 0xAD, 0xBE, 0xEF],
+            id: key_id("example.com/plus-test", SIG_TYPE_ED25519, &key_bytes),
             sig_type: SIG_TYPE_ED25519,
             public_key: key_bytes.to_vec(),
         };
         let encoded = vkey.encode();
         let parsed = VerifierKey::parse(&encoded).expect("vkey with '+' in base64 must parse");
         assert_eq!(vkey, parsed);
+    }
+
+    /// A vkey's key ID must be the hash of its name, type and key, and its
+    /// name a valid key name, as golang.org/x/mod/sumdb/note's NewVerifier
+    /// requires. Through 0.7.2 any 4 bytes were accepted.
+    #[test]
+    fn vkey_key_id_must_match_name_type_and_key() {
+        let k = SigningKey::from_bytes(&[7; 32]);
+        let good = VerifierKey::for_ed25519("example.com/log", &k.verifying_key());
+        assert_eq!(VerifierKey::parse(&good.encode()), Ok(good.clone()));
+        let cosig = VerifierKey::for_cosignature("example.com/log", &k.verifying_key());
+        assert_eq!(VerifierKey::parse(&cosig.encode()), Ok(cosig.clone()));
+        // Uppercase hex names the same ID.
+        let upper = good.encode().replacen(
+            &hex::encode(good.id),
+            &hex::encode(good.id).to_uppercase(),
+            1,
+        );
+        assert_eq!(VerifierKey::parse(&upper), Ok(good.clone()));
+        for id in [[0u8; 4], [0xde, 0xad, 0xbe, 0xef], cosig.id] {
+            let bad = VerifierKey { id, ..good.clone() };
+            assert_eq!(
+                VerifierKey::parse(&bad.encode()),
+                Err(C2spError::MalformedVkey),
+                "{id:02x?}"
+            );
+        }
+        // The ID of another name, or of the key with a byte appended.
+        let other_name = VerifierKey {
+            name: "example.com/other".into(),
+            ..good.clone()
+        };
+        assert!(VerifierKey::parse(&other_name.encode()).is_err());
+        let mut longer = good.clone();
+        longer.public_key.push(0);
+        assert!(VerifierKey::parse(&longer.encode()).is_err());
+        // A name with a space or '+' is no key name, whatever its ID.
+        for name in ["a b", "a\u{a0}b"] {
+            let vk = VerifierKey::for_ed25519(name, &k.verifying_key());
+            assert!(VerifierKey::parse(&vk.encode()).is_err(), "{name:?}");
+        }
+    }
+
+    /// SignedNote::parse as it was through 0.7.2, quadratic in the number
+    /// of empty lines, kept to pin the one-pass parser to the same rule.
+    fn parse_0_7_2(raw: &str) -> Result<SignedNote, C2spError> {
+        SignedNote::check_characters(raw)?;
+        let lines: Vec<&str> = raw.split('\n').collect();
+        let mut separator: Option<usize> = None;
+        for (i, line) in lines.iter().enumerate() {
+            if line.is_empty() && lines[i + 1..].iter().any(|l| !l.is_empty()) {
+                separator = Some(i);
+            }
+        }
+        let sep = separator.ok_or(C2spError::MissingSeparator)?;
+        let text = lines[..sep].join("\n") + "\n";
+        let mut signatures = Vec::new();
+        for line in lines[sep + 1..].iter().filter(|l| !l.is_empty()) {
+            if signatures.len() >= MAX_SIGNATURES {
+                return Err(C2spError::MalformedSignature(format!(
+                    "more than {MAX_SIGNATURES} signature lines"
+                )));
+            }
+            signatures.push(NoteSignature::parse(line)?);
+        }
+        if signatures.is_empty() {
+            return Err(C2spError::NoSignatures);
+        }
+        Ok(SignedNote { text, signatures })
+    }
+
+    /// Every string of up to 7 tokens from {newline, text, signature line,
+    /// junk line, CR}: the one-pass parser gives exactly what the 0.7.2
+    /// parser gave (the same note, or the same error), except that a note
+    /// without a final newline is now refused.
+    #[test]
+    fn one_pass_parse_matches_the_0_7_2_rule() {
+        let sig = format!("{EM_DASH} k {}", Base64::encode_string(&[3u8; 68]));
+        let tokens = ["\n", "t", sig.as_str(), "x", "\r"];
+        let mut stack: Vec<(String, usize)> = vec![(String::new(), 0)];
+        let (mut accepted, mut compared) = (0, 0);
+        while let Some((s, len)) = stack.pop() {
+            let old = parse_0_7_2(&s);
+            let new = SignedNote::parse(&s);
+            if s.ends_with('\n') || s.is_empty() {
+                assert_eq!(new, old, "{s:?}");
+            } else {
+                assert!(new.is_err(), "{s:?}: no final newline");
+                if matches!(
+                    old,
+                    Err(C2spError::MissingSeparator) | Err(C2spError::InvalidCharacters)
+                ) {
+                    assert_eq!(new, old, "{s:?}");
+                }
+            }
+            accepted += usize::from(new.is_ok());
+            compared += 1;
+            if len < 7 {
+                for t in tokens {
+                    stack.push((format!("{s}{t}"), len + 1));
+                }
+            }
+        }
+        assert_eq!(compared, (0..=7).map(|n| 5usize.pow(n)).sum::<usize>());
+        assert!(accepted > 100, "{accepted} accepted");
+    }
+
+    /// The edges named in the audit, spelled out.
+    #[test]
+    fn note_separator_edges() {
+        let sig = format!("{EM_DASH} k {}", Base64::encode_string(&[3u8; 68]));
+        let text = |raw: &str| SignedNote::parse(raw).map(|n| (n.text, n.signatures.len()));
+        // No signatures: a blank line with nothing after it is no separator.
+        assert_eq!(text("a\nb\n\n"), Err(C2spError::MissingSeparator));
+        assert_eq!(text("a\nb\n"), Err(C2spError::MissingSeparator));
+        assert_eq!(text(""), Err(C2spError::MissingSeparator));
+        assert_eq!(text("\n\n\n"), Err(C2spError::MissingSeparator));
+        // Blank lines in the text: the LAST blank line separates.
+        assert_eq!(
+            text(&format!("a\n\nb\n\n\n{sig}\n")),
+            Ok(("a\n\nb\n\n".into(), 1))
+        );
+        assert_eq!(
+            text(&format!("a\n\n{sig}\n\n{sig}\n")),
+            Ok((format!("a\n\n{sig}\n"), 1))
+        );
+        // Blank lines between signatures make the earlier ones text.
+        assert_eq!(
+            text(&format!("a\n\n{sig}\n\n{sig}\n{sig}\n")),
+            Ok((format!("a\n\n{sig}\n"), 2))
+        );
+        // Trailing blank lines after the signatures are tolerated.
+        assert_eq!(text(&format!("a\n\n{sig}\n\n\n")), Ok(("a\n".into(), 1)));
+        // A blank first line: the text is the lone newline (0.7.2's rule).
+        assert_eq!(text(&format!("\n{sig}\n")), Ok(("\n".into(), 1)));
+        assert_eq!(text(&format!("\n\n{sig}\n")), Ok(("\n".into(), 1)));
+        // Trailing data after the signatures that is not a signature line.
+        assert!(text(&format!("a\n\n{sig}\nrest\n")).is_err());
+        // No final newline.
+        assert!(matches!(
+            text(&format!("a\n\n{sig}")),
+            Err(C2spError::MalformedSignature(_))
+        ));
+        assert!(text(&format!("a\n\n{sig}\n")).is_ok());
+    }
+
+    /// Hostile notes are parsed in linear time: 600 KB of blank lines took
+    /// 30 s through 0.7.2.
+    #[test]
+    fn large_hostile_notes_parse_fast() {
+        let sig = format!("{EM_DASH} k {}", Base64::encode_string(&[3u8; 68]));
+        let hostile = [
+            format!("{}x\n", "\n".repeat(600_000)),
+            format!("{}{sig}\n", "\n".repeat(600_000)),
+            format!("t\n{}\n{sig}\n", "\n\nt".repeat(200_000)),
+            "\n".repeat(600_000),
+        ];
+        for raw in &hostile {
+            let start = std::time::Instant::now();
+            let _ = SignedNote::parse(raw);
+            let took = start.elapsed();
+            assert!(
+                took < std::time::Duration::from_millis(200),
+                "{} bytes took {took:?}",
+                raw.len()
+            );
+        }
     }
 
     #[test]

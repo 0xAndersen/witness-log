@@ -930,9 +930,12 @@ own that the dossier's author does not control:
   never as independent operators. A verifier can otherwise tell that a
   witness shares the log's operator only when the trusted directory lists
   the log's own key as a witness, so an organisation that runs both an
-  agent and a witness would count as independent of itself. A
-  `subject_org` that names no operator in the directory changes nothing.
-  It can only lower a verdict, never raise one.
+  agent and a witness would count as independent of itself. The witnesses
+  of the subject (named by `subject_org`, or by the log's own key listed in
+  the directory) are also outside the second majority behind split-view
+  resistance (§9.2). A `subject_org` that names no operator in the
+  directory changes nothing. It can only lower a verdict or exit status,
+  never raise one.
 
 `witness-log verify` exposes these as `--identity <hex>`, `--directory
 <path.json>` and `--subject-org <org>`. The Python binding's
@@ -964,7 +967,9 @@ dossier `Diverged` (§9.2):
   identity, key ID computed from the two (§9.3, "Verifier keys"). The
   proof's own `log_vkey` must equal that key field for field, key ID
   included, and is never used to choose which signature lines count. Then
-  the identity signed two different roots for one tree size.
+  the identity signed two different roots for one tree size. A note longer
+  than 65,536 bytes (UTF-8) is not read and the proof does not verify
+  (§9.3, "Parsing a note").
 
 `witness-log verify` exposes these as `--known-head <size>:<root hex>`
 and `--evidence <file>`, both repeatable. An evidence item is a JSON
@@ -1017,11 +1022,25 @@ normative), and `known_heads_unchecked` lists known heads larger than the
 dossier as `"<size>:<root hex>"`.
 
 **Split-view safety.** The report also states `split_view_unsafe`: true
-when the verdict is `Witnessed` but the valid receipts from distinct
-trusted witnesses are not a strict majority of the trusted directory
-(`2 × valid_receipts ≤` the number of witnesses in it). A conflicting
-history for the same identity could then have been cosigned by the rest
-of the directory without any witness seeing both. The verdict stays
+when the verdict is `Witnessed` but the dossier is not split-view
+resistant (`quorum.split_view_resistant` false). It is resistant when the
+direct receipts (not fleet cosignatures, RFC-0001) from distinct trusted
+witnesses are a strict majority of the trusted directory
+(`2 × receipts >` the number of witnesses in it) and, when the subject is
+known, also a strict majority of the witnesses not run by it:
+`2 × (receipts from witnesses not run by the subject) >` the number of
+directory witnesses not run by the subject. A witness is run by the
+subject when its `operator_org` normalises (§7) to the verifier's
+`subject_org`, or when the directory lists the log's own key and the
+witness has that entry's operator (the project-operated bucket, if that
+entry is project-operated); with neither, no subject is known and only
+the first majority applies. Otherwise a conflicting history for the same
+identity could have been cosigned by the rest of the directory without
+any honest witness seeing both: the witness two gate-satisfying sets
+share must be one that refuses the second history, and the subject's own
+witnesses would cosign both (outside audit of 0.7.2: three of seven
+witnesses run by the log's operator and two disjoint pairs of others made
+two conflicting 5-of-7 dossiers that both exited `0`). The verdict stays
 `Witnessed`, because the receipts did verify; what is unsafe is the
 inference that no conflicting history exists. The reference CLI exits
 `11` for it by default, and a caller that accepts a sub-majority gate
@@ -1130,7 +1149,11 @@ public key)>`, where the key ID is
 base64 field routinely contains `+` characters of its own; parsers MUST
 split at exactly the first two `+` separators rather than the last two.
 Key names and the key ID are guaranteed separator-free, so this is
-unambiguous.
+unambiguous. A vkey is malformed unless its name is a valid key name
+(non-empty, no `+`, no Unicode White_Space) and its key ID is exactly that
+hash of its name, type and key, as `golang.org/x/mod/sumdb/note`'s
+`NewVerifier` requires (through 0.7.2 the reference and Go verifiers
+accepted any four bytes).
 
 **Signature types used here:** `0x01` for Ed25519 note signatures,
 `0x04` for timestamped Ed25519 checkpoint cosignatures. The same key
@@ -1146,6 +1169,20 @@ cosignatures to accumulate on a log's own checkpoint without breaking
 verifiers that know only the log's key. A signature from a *known* key
 that fails to verify SHOULD reject the whole note; if no known key
 verifies, the note MUST be rejected.
+
+**Parsing a note.** The text is everything up to the LAST empty line
+that has a non-empty line after it (the text may itself contain empty
+lines); every non-empty line after that one is a signature line, and
+empty lines after the last signature line are tolerated. The note MUST
+end with a newline: signed-note ends every signature line with one, and a
+note without it is malformed (accepted through 0.7.2). A verifier finds
+the separator in one pass (the last `"\n\n"` once trailing newlines are
+set aside); every verifier through 0.7.2 rescanned the rest of the note
+for each empty line, which took seconds on a few hundred kilobytes. A
+note read as a checkpoint -- an add-checkpoint request's, each note of an
+equivocation proof, a fleet anchor's fleet checkpoint -- is refused
+before parsing when it is longer than 65,536 bytes (UTF-8): room for a
+1,024-byte body and 64 signature lines.
 
 **Malformed lines are not unknown signatures.** Every witness-log
 verifier parses a note the same way before deciding which keys it knows,
@@ -1181,7 +1218,11 @@ same record, so a fork is refused by every witness that saw the original.
 
 **Cosignature receipts.** A cosignature becomes a §7 receipt with one
 extra field, `c2sp_origin` (absent for native receipts, so native
-receipts serialize byte-identically to v0.2):
+receipts serialize byte-identically to v0.2). A receipt is a cosignature
+receipt whenever the field is present and not `null`, the empty string
+included (which then fails the origin check below); absent or `null`, it
+is a native receipt. Through 0.7.2 the Go verifier read `""` as native
+(`/corpus/15_evidence_and_args.json` pins it):
 
 ```json
 { "witness_pubkey": "<hex>", "tree_size": 9, "root_hash": "<hex>",

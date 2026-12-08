@@ -53,8 +53,9 @@ pub const MAX_FLEET_ENTRY_BYTES: usize = 4096;
 /// ([`crate::tlog_witness::MAX_CHECKPOINT_TEXT_BYTES`]).
 pub const MAX_FLEET_NOTE_TEXT_BYTES: usize = crate::tlog_witness::MAX_CHECKPOINT_TEXT_BYTES;
 
-/// Largest `fleet_checkpoint_note` accepted, signature lines included.
-pub const MAX_FLEET_NOTE_BYTES: usize = 64 * 1024;
+/// Largest `fleet_checkpoint_note` accepted, signature lines included
+/// ([`crate::tlog_witness::MAX_NOTE_BYTES`], as for every checkpoint note).
+pub const MAX_FLEET_NOTE_BYTES: usize = crate::tlog_witness::MAX_NOTE_BYTES;
 
 /// Most signature lines accepted on the fleet checkpoint note.
 pub const MAX_FLEET_NOTE_SIGNATURES: usize = 64;

@@ -109,7 +109,7 @@ fn corpus_vector_15_evidence_and_args() {
     }
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
-        vec![2, 10, 11, 20, 30, 40]
+        vec![0, 2, 10, 11, 20, 30, 40]
     );
 }
 

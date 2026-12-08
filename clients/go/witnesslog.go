@@ -320,6 +320,10 @@ func (p *EquivocationProof) Verify() bool {
 		return false
 	}
 	read := func(text string) *Checkpoint {
+		// Capped before it is parsed, as the reference caps it.
+		if len(text) > MaxNoteBytes {
+			return nil
+		}
 		n, err := ParseC2SPNote(text)
 		if err != nil {
 			return nil
@@ -756,6 +760,17 @@ func scoreAttestations(sth *SignedTreeHead, atts []attestation, directory *Direc
 			break
 		}
 	}
+	// runBySubject: the operator of the log's own key when the directory
+	// lists it (its operator bucket), or the declared subject_org. Such a
+	// witness never counts as independent, and when a subject is known it
+	// is outside the majority behind SplitViewResistant (outside audit of
+	// 0.7.2, F1), as in the reference.
+	subjectKnown := subjectOperator != nil || declaredSubject != ""
+	runBySubject := func(w *WitnessEntry) bool {
+		return (subjectOperator != nil && *subjectOperator == operatorKey(w)) ||
+			(declaredSubject != "" && declaredSubject == normalizeLabel(w.OperatorOrg))
+	}
+	directNotSubject := map[string]struct{}{}
 	operators := map[string]struct{}{}
 	providers := map[string]struct{}{}
 	counted := map[string]struct{}{}
@@ -792,6 +807,9 @@ func scoreAttestations(sth *SignedTreeHead, atts []attestation, directory *Direc
 		if isIndep {
 			pathIndep[indepOp] = struct{}{}
 		}
+		if !at.fleet && !runBySubject(entry) {
+			directNotSubject[key] = struct{}{}
+		}
 		if _, dup := counted[key]; dup {
 			continue
 		}
@@ -822,6 +840,20 @@ func scoreAttestations(sth *SignedTreeHead, atts []attestation, directory *Direc
 	}
 
 	valid := len(counted)
+	// The strict majority behind SplitViewResistant: of the whole
+	// directory, as through 0.7.2, and, when a subject is known, also of
+	// the witnesses not run by it (2 x direct keys not run by the subject >
+	// such witnesses). Both, so naming the subject never grants resistance.
+	splitViewResistant := 2*len(directKeys) > len(directory.Witnesses)
+	if subjectKnown {
+		notSubject := 0
+		for i := range directory.Witnesses {
+			if !runBySubject(&directory.Witnesses[i]) {
+				notSubject++
+			}
+		}
+		splitViewResistant = splitViewResistant && 2*len(directNotSubject) > notSubject
+	}
 	total := len(directory.Witnesses)
 	if total < 1 {
 		total = 1
@@ -856,7 +888,7 @@ func scoreAttestations(sth *SignedTreeHead, atts []attestation, directory *Direc
 		IndependentOperatorsRepresented:     indepList,
 		MeetsCountThreshold:                 fraction >= threshold,
 		CountGate:                           "fraction >= " + formatFloat(threshold),
-		SplitViewResistant:                  2*len(directKeys) > len(directory.Witnesses),
+		SplitViewResistant:                  splitViewResistant,
 		NewestTrustedWitnessMs:              newest,
 	}, paths
 }

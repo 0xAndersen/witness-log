@@ -389,7 +389,8 @@ func TestGoldenTampering(t *testing.T) {
 		}},
 		{"receipt origin not canonical", ConsistentUnwitnessed, "c2sp/trusted.json", func(d *Dossier) {
 			for i := range d.WitnessReceipts {
-				d.WitnessReceipts[i].C2SPOrigin = "example.com/log"
+				o := "example.com/log"
+				d.WitnessReceipts[i].C2SPOrigin = &o
 			}
 		}},
 		{"receipts removed", ConsistentUnwitnessed, "c2sp/trusted.json", func(d *Dossier) { d.WitnessReceipts = nil }},

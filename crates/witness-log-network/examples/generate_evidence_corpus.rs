@@ -6,6 +6,10 @@
 //! the signed-note format (F5), known heads beyond 2^53 or wrapped in
 //! Unicode White_Space or a BOM (F10), and operator_org / subject_org
 //! labels that differ only by Unicode whitespace or case mapping (F12).
+//! And from the outside audit of 0.7.2: split-view resistance with the
+//! subject's own witnesses in the directory (A1), signed notes at the size
+//! cap, without a final newline and at the separator's edges (A2), and a
+//! receipt whose `c2sp_origin` is the empty string or null (A5).
 //! Deterministic: fixed keys and Ed25519's deterministic signatures.
 //!
 //!   cargo run -p witness-log-network --example generate_evidence_corpus
@@ -145,6 +149,29 @@ impl Notes {
         self.note_with(3, &b64(root), self.id, extra)
     }
 
+    /// A checkpoint note whose text carries `extension` lines, signed.
+    fn note_with_extensions(&self, root: &[u8; 32], extension: &[String]) -> String {
+        let mut text = format!("{}\n3\n{}\n", self.origin, b64(root));
+        for e in extension {
+            text.push_str(e);
+            text.push('\n');
+        }
+        let mut payload = self.id.to_vec();
+        payload.extend_from_slice(&self.key.sign(text.as_bytes()).to_bytes());
+        format!("{text}\n{EM_DASH} {} {}\n", self.origin, b64(&payload))
+    }
+
+    /// A checkpoint note of exactly `bytes` UTF-8 bytes: one extension line
+    /// of U+20AC (three bytes, one UTF-16 unit), then ASCII to the length.
+    fn note_of_size(&self, root: &[u8; 32], bytes: usize) -> String {
+        let base = self.note_with_extensions(root, &["x".into()]).len() - 1;
+        let fill = bytes - base;
+        let ext = format!("{}{}", "\u{20ac}".repeat(fill / 3), "x".repeat(fill % 3));
+        let n = self.note_with_extensions(root, &[ext]);
+        assert_eq!(n.len(), bytes);
+        n
+    }
+
     fn proof(&self, earlier: String, conflicting: String, vkey: String) -> Value {
         json!({
             "origin": self.origin,
@@ -210,6 +237,40 @@ impl Case {
     }
 }
 
+/// Corpus A1's seven witnesses: three of "Subject Co" (the third replaced
+/// by `log_key` when given), then one each of Orgs A-D.
+fn split_view_directory(
+    subject: &[SigningKey],
+    orgs: &[SigningKey],
+    log_key: Option<&SigningKey>,
+) -> Vec<WitnessEntry> {
+    let entry = |name: String, org: &str, k: &SigningKey| WitnessEntry {
+        url: format!("https://{name}.example"),
+        name,
+        operator_org: org.to_string(),
+        pubkey: hex::encode(k.verifying_key().to_bytes()),
+        runtime: WitnessRuntime::Human,
+        compute_provider: None,
+        is_project_operated: false,
+    };
+    let mut out: Vec<WitnessEntry> = subject
+        .iter()
+        .enumerate()
+        .map(|(i, k)| entry(format!("subject-witness-{i}"), "Subject Co", k))
+        .collect();
+    if let Some(k) = log_key {
+        out[2] = entry("subject-witness-2".into(), "Subject Co", k);
+    }
+    for (i, (k, org)) in orgs
+        .iter()
+        .zip(["Org A", "Org B", "Org C", "Org D"])
+        .enumerate()
+    {
+        out.push(entry(format!("org-witness-{i}"), org, k));
+    }
+    out
+}
+
 fn main() {
     let identity = SigningKey::from_bytes(&IDENTITY_SEED);
     let identity_hex = hex::encode(identity.verifying_key().to_bytes());
@@ -257,10 +318,65 @@ fn main() {
     };
     let mut tampered = dossier(4);
     tampered.leaves[1].payload_hash = hex::encode([0xee; 32]);
+
+    // A1: two histories of this identity, both of size 4, with different
+    // leaves. Each is cosigned by the three witnesses of "Subject Co" (the
+    // log's own operator) and two of Orgs A-D -- history 1 by A and B,
+    // history 2 by C and D -- and carries a receipt by the identity key
+    // itself, which counts only where the directory lists that key.
+    let subject_keys: Vec<SigningKey> = (0..3u8)
+        .map(|i| SigningKey::from_bytes(&[0x30 + i; 32]))
+        .collect();
+    let org_keys: Vec<SigningKey> = (0..4u8)
+        .map(|i| SigningKey::from_bytes(&[0x34 + i; 32]))
+        .collect();
+    let history = |h: u8, cosigners: &[&SigningKey]| {
+        let mut leaves: Vec<Leaf> = (0..4).map(|i| leaf(i, &identity_hex)).collect();
+        for l in &mut leaves {
+            l.payload_hash = hex::encode([0x60 + 0x10 * h + l.index as u8; 32]);
+        }
+        let sth = SignedTreeHead::sign(&identity, 4, &root_of(&leaves), T0 + 20_000);
+        let witness_receipts = cosigners
+            .iter()
+            .enumerate()
+            .map(|(i, k)| WitnessReceipt::sign(k, &sth, T0 + 21_000 + i as u64))
+            .collect();
+        Dossier {
+            identity_pubkey: identity_hex.clone(),
+            leaves,
+            checkpoint: sth,
+            witness_receipts,
+            witness_directory: WitnessDirectory::default(),
+            key_bindings: vec![],
+            revocations: vec![],
+            fleet_anchor: None,
+        }
+    };
+    let s = &subject_keys;
+    let o = &org_keys;
+    let split_1 = history(1, &[&s[0], &s[1], &s[2], &identity, &o[0], &o[1]]);
+    let split_2 = history(2, &[&s[0], &s[1], &s[2], &identity, &o[2], &o[3]]);
+    let split_abc = history(1, &[&o[0], &o[1], &o[2]]);
+    let split_all_but_d = history(1, &[&s[0], &s[1], &s[2], &o[0], &o[1], &o[2]]);
+    assert_ne!(split_1.checkpoint.root_hash, split_2.checkpoint.root_hash);
+
+    // A5: two_of_four with witness 1's receipt carrying "c2sp_origin": ""
+    // (a C2SP receipt with a wrong origin) or null (absent: native).
+    let mut empty_origin = serde_json::to_value(dossier(2)).unwrap();
+    empty_origin["witness_receipts"][1]["c2sp_origin"] = json!("");
+    let mut null_origin = serde_json::to_value(dossier(2)).unwrap();
+    null_origin["witness_receipts"][1]["c2sp_origin"] = Value::Null;
+
     let dossiers = json!({
         "full": dossier(4),
         "two_of_four": dossier(2),
         "full_tampered": tampered,
+        "split_history_1": split_1,
+        "split_history_2": split_2,
+        "split_history_1_by_orgs_a_b_c": split_abc,
+        "split_history_1_by_all_but_org_d": split_all_but_d,
+        "two_of_four_empty_c2sp_origin": empty_origin,
+        "two_of_four_null_c2sp_origin": null_origin,
     });
 
     // ---- trusted directories: corpus 13's, and label variants (F12) in
@@ -285,6 +401,13 @@ fn main() {
         // For subject_org matching: witness 0 is the log's own operator.
         "subject_sigma": pair("\u{39f}\u{394}\u{39f}\u{3a3}", "independent-1"),
         "subject_spaces": pair("acme labs", "independent-1"),
+        // A1: seven witnesses, three run by "Subject Co", one each by Orgs A-D.
+        "split_view": WitnessDirectory { witnesses: split_view_directory(&subject_keys, &org_keys, None) },
+        // The same with the log's own key listed as Subject Co's third
+        // witness, which names the subject without subject_org.
+        "split_view_log_key_listed": WitnessDirectory {
+            witnesses: split_view_directory(&subject_keys, &org_keys, Some(&identity)),
+        },
     });
     let directory = |name: &str| -> WitnessDirectory {
         serde_json::from_value(directories[name].clone()).unwrap()
@@ -356,6 +479,35 @@ fn main() {
             let n = log.note(&r1, &[]);
             let sig_line = n.split("\n\n").nth(1).unwrap().trim_end().to_string();
             p["earlier_note"] = json!(log.note(&r1, &[sig_line]));
+        }),
+        // A2: a note of exactly 65,536 UTF-8 bytes (the cap) verifies; one
+        // byte more does not, before it is parsed. Both are well-formed
+        // notes; the length is in UTF-8 bytes, not UTF-16 units.
+        "note_at_size_cap": with(&|p| p["earlier_note"] = json!(log.note_of_size(&r1, 65_536))),
+        "note_over_size_cap": with(&|p| p["earlier_note"] = json!(log.note_of_size(&r1, 65_537))),
+        // A2: the note's last signature line without its newline.
+        "note_without_final_newline": with(&|p| {
+            p["earlier_note"] = json!(log.note(&r1, &[]).trim_end_matches('\n'))
+        }),
+        // A2: blank lines after the signature lines are tolerated.
+        "note_with_trailing_blank_lines": with(&|p| {
+            p["earlier_note"] = json!(format!("{}\n\n", log.note(&r1, &[])))
+        }),
+        // A2: a line after the signatures that is not a signature line.
+        "note_with_trailing_data": with(&|p| {
+            p["earlier_note"] = json!(format!("{}not a signature\n", log.note(&r1, &[])))
+        }),
+        // A2: text and a blank line, no signature lines.
+        "note_without_signatures": with(&|p| {
+            p["earlier_note"] = json!(format!("{}\n3\n{}\n\n", log.origin, b64(&r1)))
+        }),
+        // A2: a blank line between two copies of the log's signature line:
+        // the LAST blank line separates, so the first copy is text, and the
+        // signature over the real text no longer verifies.
+        "note_blank_line_between_signatures": with(&|p| {
+            let n = log.note(&r1, &[]);
+            let sig_line = n.split("\n\n").nth(1).unwrap().to_string();
+            p["earlier_note"] = json!(format!("{n}\n{sig_line}"))
         }),
     });
 
@@ -437,6 +589,16 @@ fn main() {
         .ev(&["unknown_line_non_canonical_base64"]),
         case("root hash in non-canonical base64", "full", 20).ev(&["root_non_canonical_base64"]),
         case("the log's signature line twice", "full", 30).ev(&["duplicate_log_signature"]),
+        // A2 (outside audit of 0.7.2)
+        case("note of exactly 65536 bytes", "full", 30).ev(&["note_at_size_cap"]),
+        case("note of 65537 bytes is not read", "full", 20).ev(&["note_over_size_cap"]),
+        case("note without its final newline", "full", 20).ev(&["note_without_final_newline"]),
+        case("note with blank lines after its signatures", "full", 30)
+            .ev(&["note_with_trailing_blank_lines"]),
+        case("note with a line after its signatures", "full", 20).ev(&["note_with_trailing_data"]),
+        case("note without signature lines", "full", 20).ev(&["note_without_signatures"]),
+        case("note with a blank line between signature lines", "full", 20)
+            .ev(&["note_blank_line_between_signatures"]),
         // F10
         case("known head above 2^53 is unchecked", "full", 20).heads(hs(&[0])),
         case("known head at 2^64-1 is unchecked", "full", 20).heads(hs(&[1])),
@@ -504,6 +666,90 @@ fn main() {
         .dir("subject_spaces")
         .min(2)
         .subject("\u{feff}acme labs"),
+        // A1 (outside audit of 0.7.2): the subject's own witnesses are not
+        // part of the majority behind split-view resistance.
+        case(
+            "split view: history 1, 5 of 7 with 3 the subject's",
+            "split_history_1",
+            11,
+        )
+        .dir("split_view")
+        .subject("Subject Co"),
+        case(
+            "split view: history 2, 5 of 7 with 3 the subject's",
+            "split_history_2",
+            11,
+        )
+        .dir("split_view")
+        .subject("Subject Co"),
+        case("split view: subject_org normalized", "split_history_2", 11)
+            .dir("split_view")
+            .subject(" SUBJECT\u{3000}co"),
+        case(
+            "split view: the log's key listed names the subject",
+            "split_history_1",
+            11,
+        )
+        .dir("split_view_log_key_listed"),
+        case(
+            "split view: history 2, log key listed",
+            "split_history_2",
+            11,
+        )
+        .dir("split_view_log_key_listed"),
+        case(
+            "split view: no subject known, 5 of 7 is a majority",
+            "split_history_1",
+            0,
+        )
+        .dir("split_view"),
+        case(
+            "split view: subject_org names no witness, 5 of 7",
+            "split_history_1",
+            0,
+        )
+        .dir("split_view")
+        .subject("some other org"),
+        case(
+            "split view: 6 of 7, 3 of the 4 not run by the subject",
+            "split_history_1_by_all_but_org_d",
+            0,
+        )
+        .dir("split_view")
+        .subject("Subject Co"),
+        // Naming the subject never grants resistance: 3 of the 4 others is
+        // their majority, but 3 of 7 is still none of the directory.
+        case(
+            "split view: 3 of 7, all of them not run by the subject",
+            "split_history_1_by_orgs_a_b_c",
+            11,
+        )
+        .dir("split_view")
+        .min(3)
+        .subject("Subject Co"),
+        case(
+            "split view: 3 of 7 with no subject known",
+            "split_history_1_by_orgs_a_b_c",
+            11,
+        )
+        .dir("split_view")
+        .min(3),
+        // A5 (outside audit of 0.7.2): a present c2sp_origin, "" included,
+        // makes the receipt a C2SP cosignature; null is absence.
+        case(
+            "c2sp_origin \"\" is a C2SP receipt that does not verify",
+            "two_of_four_empty_c2sp_origin",
+            10,
+        )
+        .dir("corpus")
+        .min(2),
+        case(
+            "c2sp_origin null is a native receipt",
+            "two_of_four_null_c2sp_origin",
+            11,
+        )
+        .dir("corpus")
+        .min(2),
     ];
 
     let by_name = |n: &str| -> Dossier { serde_json::from_value(dossiers[n].clone()).unwrap() };
@@ -602,7 +848,15 @@ fn main() {
             and surrounding Unicode White_Space is ignored (U+FEFF is not White_Space). Labels \
             (operator_org, subject_org) are compared after splitting on Unicode White_Space, \
             joining with one space and Unicode full default lowercasing (SpecialCasing, \
-            Final_Sigma included). exit_code 2 means the verifier must refuse the inputs (the \
+            Final_Sigma included). A signed note is read only when it is at most 65536 UTF-8 \
+            bytes; its text ends at the last blank line that has a non-empty line after it, \
+            every non-empty line after that is a signature line, and the note ends with a \
+            newline. A Witnessed dossier is split-view resistant when twice its direct receipts \
+            from distinct trusted witnesses exceed the number of witnesses in the directory and, \
+            when the subject is known (subject_org, or the log's key listed in the directory: \
+            witnesses of that operator are the subject's), twice its direct receipts from \
+            witnesses not run by the subject also exceed the number of such witnesses. A receipt whose c2sp_origin \
+            is present and not null, the empty string included, is a C2SP cosignature. exit_code 2 means the verifier must refuse the inputs (the \
             CLI's usage error, an exception from a library) instead of returning a verdict; \
             the other expect fields are then null. Otherwise the verdict, exit code and report \
             fields must equal expect, as in 13_verdicts.json. Every key here is public and for \

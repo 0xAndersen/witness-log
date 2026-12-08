@@ -780,6 +780,181 @@
       "allow_sub_majority": false,
       "directory": null,
       "dossier": "full",
+      "evidence": [
+        "note_at_size_cap"
+      ],
+      "expect": {
+        "contradictions": 1,
+        "exit_code": 30,
+        "has_failures": false,
+        "independent_operators": null,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": null,
+        "verdict": "diverged"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "note of exactly 65536 bytes",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": null,
+      "dossier": "full",
+      "evidence": [
+        "note_over_size_cap"
+      ],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 20,
+        "has_failures": false,
+        "independent_operators": null,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": null,
+        "verdict": "unanchored"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "note of 65537 bytes is not read",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": null,
+      "dossier": "full",
+      "evidence": [
+        "note_without_final_newline"
+      ],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 20,
+        "has_failures": false,
+        "independent_operators": null,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": null,
+        "verdict": "unanchored"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "note without its final newline",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": null,
+      "dossier": "full",
+      "evidence": [
+        "note_with_trailing_blank_lines"
+      ],
+      "expect": {
+        "contradictions": 1,
+        "exit_code": 30,
+        "has_failures": false,
+        "independent_operators": null,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": null,
+        "verdict": "diverged"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "note with blank lines after its signatures",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": null,
+      "dossier": "full",
+      "evidence": [
+        "note_with_trailing_data"
+      ],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 20,
+        "has_failures": false,
+        "independent_operators": null,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": null,
+        "verdict": "unanchored"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "note with a line after its signatures",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": null,
+      "dossier": "full",
+      "evidence": [
+        "note_without_signatures"
+      ],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 20,
+        "has_failures": false,
+        "independent_operators": null,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": null,
+        "verdict": "unanchored"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "note without signature lines",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": null,
+      "dossier": "full",
+      "evidence": [
+        "note_blank_line_between_signatures"
+      ],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 20,
+        "has_failures": false,
+        "independent_operators": null,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": null,
+        "verdict": "unanchored"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "note with a blank line between signature lines",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": null,
+      "dossier": "full",
       "evidence": [],
       "expect": {
         "contradictions": 0,
@@ -1254,9 +1429,285 @@
       "name": "subject_org with U+FEFF does not name it",
       "subject_org": "﻿acme labs",
       "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "split_view",
+      "dossier": "split_history_1",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 11,
+        "has_failures": false,
+        "independent_operators": 2,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": true,
+        "valid_receipts": 5,
+        "verdict": "witnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "split view: history 1, 5 of 7 with 3 the subject's",
+      "subject_org": "Subject Co",
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "split_view",
+      "dossier": "split_history_2",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 11,
+        "has_failures": false,
+        "independent_operators": 2,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": true,
+        "valid_receipts": 5,
+        "verdict": "witnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "split view: history 2, 5 of 7 with 3 the subject's",
+      "subject_org": "Subject Co",
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "split_view",
+      "dossier": "split_history_2",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 11,
+        "has_failures": false,
+        "independent_operators": 2,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": true,
+        "valid_receipts": 5,
+        "verdict": "witnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "split view: subject_org normalized",
+      "subject_org": " SUBJECT　co",
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "split_view_log_key_listed",
+      "dossier": "split_history_1",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 11,
+        "has_failures": false,
+        "independent_operators": 2,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": true,
+        "valid_receipts": 5,
+        "verdict": "witnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "split view: the log's key listed names the subject",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "split_view_log_key_listed",
+      "dossier": "split_history_2",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 11,
+        "has_failures": false,
+        "independent_operators": 2,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": true,
+        "valid_receipts": 5,
+        "verdict": "witnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "split view: history 2, log key listed",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "split_view",
+      "dossier": "split_history_1",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 0,
+        "has_failures": false,
+        "independent_operators": 3,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": 5,
+        "verdict": "witnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "split view: no subject known, 5 of 7 is a majority",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "split_view",
+      "dossier": "split_history_1",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 0,
+        "has_failures": false,
+        "independent_operators": 3,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": 5,
+        "verdict": "witnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "split view: subject_org names no witness, 5 of 7",
+      "subject_org": "some other org",
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "split_view",
+      "dossier": "split_history_1_by_all_but_org_d",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 0,
+        "has_failures": false,
+        "independent_operators": 3,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": 6,
+        "verdict": "witnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": null,
+      "name": "split view: 6 of 7, 3 of the 4 not run by the subject",
+      "subject_org": "Subject Co",
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "split_view",
+      "dossier": "split_history_1_by_orgs_a_b_c",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 11,
+        "has_failures": false,
+        "independent_operators": 3,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": true,
+        "valid_receipts": 3,
+        "verdict": "witnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": 3,
+      "name": "split view: 3 of 7, all of them not run by the subject",
+      "subject_org": "Subject Co",
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "split_view",
+      "dossier": "split_history_1_by_orgs_a_b_c",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 11,
+        "has_failures": false,
+        "independent_operators": 3,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": true,
+        "valid_receipts": 3,
+        "verdict": "witnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": 3,
+      "name": "split view: 3 of 7 with no subject known",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "corpus",
+      "dossier": "two_of_four_empty_c2sp_origin",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 10,
+        "has_failures": false,
+        "independent_operators": 1,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": 1,
+        "verdict": "consistent_unwitnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": 2,
+      "name": "c2sp_origin \"\" is a C2SP receipt that does not verify",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
+      "directory": "corpus",
+      "dossier": "two_of_four_null_c2sp_origin",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 11,
+        "has_failures": false,
+        "independent_operators": 2,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": true,
+        "valid_receipts": 2,
+        "verdict": "witnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": 2,
+      "name": "c2sp_origin null is a native receipt",
+      "subject_org": null,
+      "threshold": 0.66
     }
   ],
-  "description": "Verification vector for the inputs a verifier brings (security review of 0.5.0: F1, F5, F10, F12). Run every case through your verifier as for 13_verdicts.json, with the named dossier, the named trusted directory from `directories` (none when null), threshold, min_witnesses, known_heads, subject_org and the named evidence items, passed as the raw JSON values under `evidence`. An evidence item is a JSON object: the proof itself, or the proof under \"proof\" as `witness serve` writes it; the proof is an object whose origin, log_vkey, earlier_note and conflicting_note are strings. An equivocation proof verifies only under the verifier key built from its canonical origin (key ID included); its notes are c2sp.org/signed-note with at most 64 signature lines, strict base64, and key names that are non-empty with no '+' and no Unicode White_Space (a line breaking this makes the note malformed, known key or not). A known head's size is any u64 and surrounding Unicode White_Space is ignored (U+FEFF is not White_Space). Labels (operator_org, subject_org) are compared after splitting on Unicode White_Space, joining with one space and Unicode full default lowercasing (SpecialCasing, Final_Sigma included). exit_code 2 means the verifier must refuse the inputs (the CLI's usage error, an exception from a library) instead of returning a verdict; the other expect fields are then null. Otherwise the verdict, exit code and report fields must equal expect, as in 13_verdicts.json. Every key here is public and for testing only.",
+  "description": "Verification vector for the inputs a verifier brings (security review of 0.5.0: F1, F5, F10, F12). Run every case through your verifier as for 13_verdicts.json, with the named dossier, the named trusted directory from `directories` (none when null), threshold, min_witnesses, known_heads, subject_org and the named evidence items, passed as the raw JSON values under `evidence`. An evidence item is a JSON object: the proof itself, or the proof under \"proof\" as `witness serve` writes it; the proof is an object whose origin, log_vkey, earlier_note and conflicting_note are strings. An equivocation proof verifies only under the verifier key built from its canonical origin (key ID included); its notes are c2sp.org/signed-note with at most 64 signature lines, strict base64, and key names that are non-empty with no '+' and no Unicode White_Space (a line breaking this makes the note malformed, known key or not). A known head's size is any u64 and surrounding Unicode White_Space is ignored (U+FEFF is not White_Space). Labels (operator_org, subject_org) are compared after splitting on Unicode White_Space, joining with one space and Unicode full default lowercasing (SpecialCasing, Final_Sigma included). A signed note is read only when it is at most 65536 UTF-8 bytes; its text ends at the last blank line that has a non-empty line after it, every non-empty line after that is a signature line, and the note ends with a newline. A Witnessed dossier is split-view resistant when twice its direct receipts from distinct trusted witnesses exceed the number of witnesses in the directory and, when the subject is known (subject_org, or the log's key listed in the directory: witnesses of that operator are the subject's), twice its direct receipts from witnesses not run by the subject also exceed the number of such witnesses. A receipt whose c2sp_origin is present and not null, the empty string included, is a C2SP cosignature. exit_code 2 means the verifier must refuse the inputs (the CLI's usage error, an exception from a library) instead of returning a verdict; the other expect fields are then null. Otherwise the verdict, exit code and report fields must equal expect, as in 13_verdicts.json. Every key here is public and for testing only.",
   "directories": {
     "bom_is_not_whitespace": {
       "witnesses": [
@@ -1535,6 +1986,140 @@
           "pubkey": "74f85cda34d1c27c4621484731e91579c3d9c6cfc0d94b281aa11e9162058aa9",
           "runtime": "human",
           "url": "https://witness-3.example"
+        }
+      ]
+    },
+    "split_view": {
+      "witnesses": [
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "subject-witness-0",
+          "operator_org": "Subject Co",
+          "pubkey": "1ba4075b77c9e3fb3ecde15cdaf5221f3c10373e623f7b0e1ef76366b0af7137",
+          "runtime": "human",
+          "url": "https://subject-witness-0.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "subject-witness-1",
+          "operator_org": "Subject Co",
+          "pubkey": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+          "runtime": "human",
+          "url": "https://subject-witness-1.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "subject-witness-2",
+          "operator_org": "Subject Co",
+          "pubkey": "5e212c0980e4b39fc09721134aa02109374edfd260c0d3d03cb501c8d65457a9",
+          "runtime": "human",
+          "url": "https://subject-witness-2.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "org-witness-0",
+          "operator_org": "Org A",
+          "pubkey": "eb2cf13bf7ae3a5f614168a1fb09272d39771ec4b8523727815e466caf8ee163",
+          "runtime": "human",
+          "url": "https://org-witness-0.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "org-witness-1",
+          "operator_org": "Org B",
+          "pubkey": "a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869",
+          "runtime": "human",
+          "url": "https://org-witness-1.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "org-witness-2",
+          "operator_org": "Org C",
+          "pubkey": "68f4b6017d0f876a55c80a82b8388a54aad264d367269e2de8be079c935b5f96",
+          "runtime": "human",
+          "url": "https://org-witness-2.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "org-witness-3",
+          "operator_org": "Org D",
+          "pubkey": "2c848ad8664ee651e4896c13a84a89a2964aca5eb77a8b881e60ded5c81b4e9d",
+          "runtime": "human",
+          "url": "https://org-witness-3.example"
+        }
+      ]
+    },
+    "split_view_log_key_listed": {
+      "witnesses": [
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "subject-witness-0",
+          "operator_org": "Subject Co",
+          "pubkey": "1ba4075b77c9e3fb3ecde15cdaf5221f3c10373e623f7b0e1ef76366b0af7137",
+          "runtime": "human",
+          "url": "https://subject-witness-0.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "subject-witness-1",
+          "operator_org": "Subject Co",
+          "pubkey": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+          "runtime": "human",
+          "url": "https://subject-witness-1.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "subject-witness-2",
+          "operator_org": "Subject Co",
+          "pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "runtime": "human",
+          "url": "https://subject-witness-2.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "org-witness-0",
+          "operator_org": "Org A",
+          "pubkey": "eb2cf13bf7ae3a5f614168a1fb09272d39771ec4b8523727815e466caf8ee163",
+          "runtime": "human",
+          "url": "https://org-witness-0.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "org-witness-1",
+          "operator_org": "Org B",
+          "pubkey": "a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869",
+          "runtime": "human",
+          "url": "https://org-witness-1.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "org-witness-2",
+          "operator_org": "Org C",
+          "pubkey": "68f4b6017d0f876a55c80a82b8388a54aad264d367269e2de8be079c935b5f96",
+          "runtime": "human",
+          "url": "https://org-witness-2.example"
+        },
+        {
+          "compute_provider": null,
+          "is_project_operated": false,
+          "name": "org-witness-3",
+          "operator_org": "Org D",
+          "pubkey": "2c848ad8664ee651e4896c13a84a89a2964aca5eb77a8b881e60ded5c81b4e9d",
+          "runtime": "human",
+          "url": "https://org-witness-3.example"
         }
       ]
     },
@@ -1852,6 +2437,505 @@
         }
       ]
     },
+    "split_history_1": {
+      "checkpoint": {
+        "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+        "sig_alg": "ed25519",
+        "signature": "9ab86b0b01a0d1dfe82c711d5b30c0e7aaa1ae8b6d99fca1100e92844eb2886b666c466d8738cf8544b971c21bb5c5c7e53505c652f26b0d32a03fc24164e107",
+        "signer_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+        "timestamp_ms": 1700000020000,
+        "tree_size": 4
+      },
+      "identity_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+      "key_bindings": [],
+      "leaves": [
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 0,
+          "leaf_type": 1,
+          "payload_hash": "7070707070707070707070707070707070707070707070707070707070707070",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000000000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 1,
+          "leaf_type": 2,
+          "payload_hash": "7171717171717171717171717171717171717171717171717171717171717171",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000001000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 2,
+          "leaf_type": 1,
+          "payload_hash": "7272727272727272727272727272727272727272727272727272727272727272",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000002000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 3,
+          "leaf_type": 2,
+          "payload_hash": "7373737373737373737373737373737373737373737373737373737373737373",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000003000
+        }
+      ],
+      "revocations": [],
+      "witness_directory": {
+        "witnesses": []
+      },
+      "witness_receipts": [
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "6d932a6f9717b4d6d24cbd53e881aba5df8e52e99832dc2c3a3edc1cef23d6141035b62300b40691b9fa99cff932eab79c21a28928170b813832fa5878129c01",
+          "tree_size": 4,
+          "witness_pubkey": "1ba4075b77c9e3fb3ecde15cdaf5221f3c10373e623f7b0e1ef76366b0af7137",
+          "witnessed_at_ms": 1700000021000
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "f04c991571d619e107b728d288ea5e43ac3a8aa84d9e68faeaf61f4b041cec7ddb27722661313b09b0c02322fb9b8ac1d5e16257b205d5bbd2f02ac42dbee00c",
+          "tree_size": 4,
+          "witness_pubkey": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+          "witnessed_at_ms": 1700000021001
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "df9c1d34d410972d5744b4166a91d7d6cb1ef2fbf7bc301c12794fa822db12655c1ab6f81dd3770162a57e0d35684b954ceb55038f50e105f6b320d8220b4909",
+          "tree_size": 4,
+          "witness_pubkey": "5e212c0980e4b39fc09721134aa02109374edfd260c0d3d03cb501c8d65457a9",
+          "witnessed_at_ms": 1700000021002
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "cd97ac338795eeabb63539f2d8ca12a85bdc12113d94b10f8162746a1fb02741c9e1064c5e13a869da430197da0def094da379a4da316b23b3981f63336d2b0c",
+          "tree_size": 4,
+          "witness_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "witnessed_at_ms": 1700000021003
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "0994eb53f58ebe9b2dd9bf3f70f63a85f2612a0c8e690a9e31f4e79e5bda47db3fc7fb6c7fd155ce30b34ec696d57ad1ac126be815f7b0891dc94fb2b439f20d",
+          "tree_size": 4,
+          "witness_pubkey": "eb2cf13bf7ae3a5f614168a1fb09272d39771ec4b8523727815e466caf8ee163",
+          "witnessed_at_ms": 1700000021004
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "6bfe7c89667791c1ea657a5455410acf8df9df5b86c818b1d7182abfa01c7ef1a31cc30ebd8a14caaf4411c0362c5c6b9af8b9538ff129076dd3e09a63400103",
+          "tree_size": 4,
+          "witness_pubkey": "a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869",
+          "witnessed_at_ms": 1700000021005
+        }
+      ]
+    },
+    "split_history_1_by_all_but_org_d": {
+      "checkpoint": {
+        "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+        "sig_alg": "ed25519",
+        "signature": "9ab86b0b01a0d1dfe82c711d5b30c0e7aaa1ae8b6d99fca1100e92844eb2886b666c466d8738cf8544b971c21bb5c5c7e53505c652f26b0d32a03fc24164e107",
+        "signer_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+        "timestamp_ms": 1700000020000,
+        "tree_size": 4
+      },
+      "identity_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+      "key_bindings": [],
+      "leaves": [
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 0,
+          "leaf_type": 1,
+          "payload_hash": "7070707070707070707070707070707070707070707070707070707070707070",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000000000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 1,
+          "leaf_type": 2,
+          "payload_hash": "7171717171717171717171717171717171717171717171717171717171717171",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000001000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 2,
+          "leaf_type": 1,
+          "payload_hash": "7272727272727272727272727272727272727272727272727272727272727272",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000002000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 3,
+          "leaf_type": 2,
+          "payload_hash": "7373737373737373737373737373737373737373737373737373737373737373",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000003000
+        }
+      ],
+      "revocations": [],
+      "witness_directory": {
+        "witnesses": []
+      },
+      "witness_receipts": [
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "6d932a6f9717b4d6d24cbd53e881aba5df8e52e99832dc2c3a3edc1cef23d6141035b62300b40691b9fa99cff932eab79c21a28928170b813832fa5878129c01",
+          "tree_size": 4,
+          "witness_pubkey": "1ba4075b77c9e3fb3ecde15cdaf5221f3c10373e623f7b0e1ef76366b0af7137",
+          "witnessed_at_ms": 1700000021000
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "f04c991571d619e107b728d288ea5e43ac3a8aa84d9e68faeaf61f4b041cec7ddb27722661313b09b0c02322fb9b8ac1d5e16257b205d5bbd2f02ac42dbee00c",
+          "tree_size": 4,
+          "witness_pubkey": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+          "witnessed_at_ms": 1700000021001
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "df9c1d34d410972d5744b4166a91d7d6cb1ef2fbf7bc301c12794fa822db12655c1ab6f81dd3770162a57e0d35684b954ceb55038f50e105f6b320d8220b4909",
+          "tree_size": 4,
+          "witness_pubkey": "5e212c0980e4b39fc09721134aa02109374edfd260c0d3d03cb501c8d65457a9",
+          "witnessed_at_ms": 1700000021002
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "0d899ef1819c19263361f936829444562ab3eb9e3619c515a3a1044d1144eb939fc728f6a51211e99bcdfeb2569cd252514b4ba48d95af99116609d23641090b",
+          "tree_size": 4,
+          "witness_pubkey": "eb2cf13bf7ae3a5f614168a1fb09272d39771ec4b8523727815e466caf8ee163",
+          "witnessed_at_ms": 1700000021003
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "f1b9a482edc08518f6ee4bddef8fc65c23f0d49454f1b8ac60f27cf1b449e16f4aea8f0be6ca5f99ca066b4a48e68bef66c69d781916119c3de4dcf6f0a2fd08",
+          "tree_size": 4,
+          "witness_pubkey": "a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869",
+          "witnessed_at_ms": 1700000021004
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "7a473403564c1119eb621f87286c527c670b9d725e92ef3f19cf20669788f09139905071b3269d2316d10be9ae0313ae463209598691d02b5c017b652e2cfd05",
+          "tree_size": 4,
+          "witness_pubkey": "68f4b6017d0f876a55c80a82b8388a54aad264d367269e2de8be079c935b5f96",
+          "witnessed_at_ms": 1700000021005
+        }
+      ]
+    },
+    "split_history_1_by_orgs_a_b_c": {
+      "checkpoint": {
+        "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+        "sig_alg": "ed25519",
+        "signature": "9ab86b0b01a0d1dfe82c711d5b30c0e7aaa1ae8b6d99fca1100e92844eb2886b666c466d8738cf8544b971c21bb5c5c7e53505c652f26b0d32a03fc24164e107",
+        "signer_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+        "timestamp_ms": 1700000020000,
+        "tree_size": 4
+      },
+      "identity_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+      "key_bindings": [],
+      "leaves": [
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 0,
+          "leaf_type": 1,
+          "payload_hash": "7070707070707070707070707070707070707070707070707070707070707070",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000000000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 1,
+          "leaf_type": 2,
+          "payload_hash": "7171717171717171717171717171717171717171717171717171717171717171",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000001000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 2,
+          "leaf_type": 1,
+          "payload_hash": "7272727272727272727272727272727272727272727272727272727272727272",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000002000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 3,
+          "leaf_type": 2,
+          "payload_hash": "7373737373737373737373737373737373737373737373737373737373737373",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000003000
+        }
+      ],
+      "revocations": [],
+      "witness_directory": {
+        "witnesses": []
+      },
+      "witness_receipts": [
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "86e2aa8d0031ba01c9f04d46385ed9c79672d08478294adaeab357c17589ed3d841b1c83ad96321d62fb04ab6e799378a3e3aaebdeb0180b1b7a940ed0b67106",
+          "tree_size": 4,
+          "witness_pubkey": "eb2cf13bf7ae3a5f614168a1fb09272d39771ec4b8523727815e466caf8ee163",
+          "witnessed_at_ms": 1700000021000
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "dc146712b74a657c7664c991d1c86d9612c967b4ed12bc22d4b7f62e03b192f04137c5647b209ef6a55101dbc3b6deb93a056de5cbf09a2cb5d2de17f1c33b0a",
+          "tree_size": 4,
+          "witness_pubkey": "a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869",
+          "witnessed_at_ms": 1700000021001
+        },
+        {
+          "root_hash": "c12ec120f59bb5e799c050288ff8fa959c494d1596d8164e50c6e9e1a3e32825",
+          "signature": "b7b0f8e3492e760f70e2cf12602513dd767169ec65f6b5fd2b19635b7907247e7dfda4bb602abd38b60017270b31c96c2ddee62718da869d49d7efb685d95908",
+          "tree_size": 4,
+          "witness_pubkey": "68f4b6017d0f876a55c80a82b8388a54aad264d367269e2de8be079c935b5f96",
+          "witnessed_at_ms": 1700000021002
+        }
+      ]
+    },
+    "split_history_2": {
+      "checkpoint": {
+        "root_hash": "90673e7bca021e2ff49a9042510a3816302169c54d753c95a58c7a7488c4a332",
+        "sig_alg": "ed25519",
+        "signature": "b79942ced3d7e550e9af755a3ae4dda18122b727595464e6b346ac2fb92413cea3ed4ad4f641f3966e17c365356cb398cf3a7c920f0498d98753710e2ff45f0a",
+        "signer_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+        "timestamp_ms": 1700000020000,
+        "tree_size": 4
+      },
+      "identity_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+      "key_bindings": [],
+      "leaves": [
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 0,
+          "leaf_type": 1,
+          "payload_hash": "8080808080808080808080808080808080808080808080808080808080808080",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000000000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 1,
+          "leaf_type": 2,
+          "payload_hash": "8181818181818181818181818181818181818181818181818181818181818181",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000001000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 2,
+          "leaf_type": 1,
+          "payload_hash": "8282828282828282828282828282828282828282828282828282828282828282",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000002000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 3,
+          "leaf_type": 2,
+          "payload_hash": "8383838383838383838383838383838383838383838383838383838383838383",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000003000
+        }
+      ],
+      "revocations": [],
+      "witness_directory": {
+        "witnesses": []
+      },
+      "witness_receipts": [
+        {
+          "root_hash": "90673e7bca021e2ff49a9042510a3816302169c54d753c95a58c7a7488c4a332",
+          "signature": "5faa69b977c62188f76e173a43bca976bb4c93ed69cc866eab0625323bc7276d329e914cf0d6eb0a07d6665726371159e06f36d7b20265af24df9889b35abf09",
+          "tree_size": 4,
+          "witness_pubkey": "1ba4075b77c9e3fb3ecde15cdaf5221f3c10373e623f7b0e1ef76366b0af7137",
+          "witnessed_at_ms": 1700000021000
+        },
+        {
+          "root_hash": "90673e7bca021e2ff49a9042510a3816302169c54d753c95a58c7a7488c4a332",
+          "signature": "97c691227380ec7454884f15d57851217ae0fca93fd6757390733ee396d6b04fb19fc38d7a75b842d91524691da120ea7b893faa3636b5cea72e86eebd385306",
+          "tree_size": 4,
+          "witness_pubkey": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+          "witnessed_at_ms": 1700000021001
+        },
+        {
+          "root_hash": "90673e7bca021e2ff49a9042510a3816302169c54d753c95a58c7a7488c4a332",
+          "signature": "6cd2ef9cc0f8f067b5df187ab8893dd257ff9cb2d8a7df6dd1af471952579bd8b3f20e0bbe2cea62b56c75bdde8e24db70e0fd5e8cbf621cbad75ce18c66b90c",
+          "tree_size": 4,
+          "witness_pubkey": "5e212c0980e4b39fc09721134aa02109374edfd260c0d3d03cb501c8d65457a9",
+          "witnessed_at_ms": 1700000021002
+        },
+        {
+          "root_hash": "90673e7bca021e2ff49a9042510a3816302169c54d753c95a58c7a7488c4a332",
+          "signature": "cef45a0968389bb184ee0369533e3c2047a4a8038e023edbe63e677adf82f294df190fbf29ab9e7f4e849c1e59d5cea48251cb4e03ad21128dd94c3d041f1b07",
+          "tree_size": 4,
+          "witness_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "witnessed_at_ms": 1700000021003
+        },
+        {
+          "root_hash": "90673e7bca021e2ff49a9042510a3816302169c54d753c95a58c7a7488c4a332",
+          "signature": "cc4e6a499e1227a9948ffe7e06102158bac13451f2c61c28367f902d429fbf3dcc425c929e46009ff23fab90793845447e9b1925e01c8fbd7d32be44bd3c0f00",
+          "tree_size": 4,
+          "witness_pubkey": "68f4b6017d0f876a55c80a82b8388a54aad264d367269e2de8be079c935b5f96",
+          "witnessed_at_ms": 1700000021004
+        },
+        {
+          "root_hash": "90673e7bca021e2ff49a9042510a3816302169c54d753c95a58c7a7488c4a332",
+          "signature": "9da3818cb0b93ac3d84ab9769382b2b1dd5e8d41b55ec2cf2c852e0c0b115a900fa9de36e3e659bc12a44f4537f2aaafb6bebe9787925e15c7a4602e00da4705",
+          "tree_size": 4,
+          "witness_pubkey": "2c848ad8664ee651e4896c13a84a89a2964aca5eb77a8b881e60ded5c81b4e9d",
+          "witnessed_at_ms": 1700000021005
+        }
+      ]
+    },
     "two_of_four": {
       "checkpoint": {
         "root_hash": "4a65f05d931530d2ebd0aafb2406f378c8f0533bc401cec47814fec56673e814",
@@ -1953,6 +3037,212 @@
           "witnessed_at_ms": 1700000011001
         }
       ]
+    },
+    "two_of_four_empty_c2sp_origin": {
+      "checkpoint": {
+        "root_hash": "4a65f05d931530d2ebd0aafb2406f378c8f0533bc401cec47814fec56673e814",
+        "sig_alg": "ed25519",
+        "signature": "41b605867e97f773d937447e431c48e2cbc21f38bc3d62a9d876fa5c77686e1cd0fa411e727e6024235270be6e1993ce3db7552c9b8b34039f7ffbb94811430b",
+        "signer_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+        "timestamp_ms": 1700000010000,
+        "tree_size": 4
+      },
+      "identity_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+      "key_bindings": [],
+      "leaves": [
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 0,
+          "leaf_type": 1,
+          "payload_hash": "4040404040404040404040404040404040404040404040404040404040404040",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000000000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 1,
+          "leaf_type": 2,
+          "payload_hash": "4141414141414141414141414141414141414141414141414141414141414141",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000001000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 2,
+          "leaf_type": 1,
+          "payload_hash": "4242424242424242424242424242424242424242424242424242424242424242",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000002000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 3,
+          "leaf_type": 2,
+          "payload_hash": "4343434343434343434343434343434343434343434343434343434343434343",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000003000
+        }
+      ],
+      "revocations": [],
+      "witness_directory": {
+        "witnesses": []
+      },
+      "witness_receipts": [
+        {
+          "root_hash": "4a65f05d931530d2ebd0aafb2406f378c8f0533bc401cec47814fec56673e814",
+          "signature": "e0d90c18fa6055097e11422cc00275dc0f343757dd3b9296b54e21291094d2508d3d577c3bc9cdcf0b91b9f40e0a82d654d67832a4b6fdc150a96c00ad5e610c",
+          "tree_size": 4,
+          "witness_pubkey": "4ed32f63bf35f0eeefcb25f28a2e1fbdc873ae2835671b0c9460f5f12e4556a8",
+          "witnessed_at_ms": 1700000011000
+        },
+        {
+          "c2sp_origin": "",
+          "root_hash": "4a65f05d931530d2ebd0aafb2406f378c8f0533bc401cec47814fec56673e814",
+          "signature": "33e1643a43907a4d40ae47e9325c017610916cec96b558765473004c24cf650a5586a509fa0ee1e5a266259dd94bfbd1e97690e3eb0fdd78750a9031781d960e",
+          "tree_size": 4,
+          "witness_pubkey": "884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b",
+          "witnessed_at_ms": 1700000011001
+        }
+      ]
+    },
+    "two_of_four_null_c2sp_origin": {
+      "checkpoint": {
+        "root_hash": "4a65f05d931530d2ebd0aafb2406f378c8f0533bc401cec47814fec56673e814",
+        "sig_alg": "ed25519",
+        "signature": "41b605867e97f773d937447e431c48e2cbc21f38bc3d62a9d876fa5c77686e1cd0fa411e727e6024235270be6e1993ce3db7552c9b8b34039f7ffbb94811430b",
+        "signer_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+        "timestamp_ms": 1700000010000,
+        "tree_size": 4
+      },
+      "identity_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+      "key_bindings": [],
+      "leaves": [
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 0,
+          "leaf_type": 1,
+          "payload_hash": "4040404040404040404040404040404040404040404040404040404040404040",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000000000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 1,
+          "leaf_type": 2,
+          "payload_hash": "4141414141414141414141414141414141414141414141414141414141414141",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000001000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 2,
+          "leaf_type": 1,
+          "payload_hash": "4242424242424242424242424242424242424242424242424242424242424242",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000002000
+        },
+        {
+          "anchor_proof_hash": null,
+          "anchor_proof_json": null,
+          "anchor_url": null,
+          "authorization_event_kind": null,
+          "authorization_scope_hash": null,
+          "counterparty_pubkey": null,
+          "handoff_direction": null,
+          "handoff_state_hash": null,
+          "index": 3,
+          "leaf_type": 2,
+          "payload_hash": "4343434343434343434343434343434343434343434343434343434343434343",
+          "redacted_index": null,
+          "revoked_identity": null,
+          "session_pubkey": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633",
+          "timestamp_ms": 1700000003000
+        }
+      ],
+      "revocations": [],
+      "witness_directory": {
+        "witnesses": []
+      },
+      "witness_receipts": [
+        {
+          "root_hash": "4a65f05d931530d2ebd0aafb2406f378c8f0533bc401cec47814fec56673e814",
+          "signature": "e0d90c18fa6055097e11422cc00275dc0f343757dd3b9296b54e21291094d2508d3d577c3bc9cdcf0b91b9f40e0a82d654d67832a4b6fdc150a96c00ad5e610c",
+          "tree_size": 4,
+          "witness_pubkey": "4ed32f63bf35f0eeefcb25f28a2e1fbdc873ae2835671b0c9460f5f12e4556a8",
+          "witnessed_at_ms": 1700000011000
+        },
+        {
+          "c2sp_origin": null,
+          "root_hash": "4a65f05d931530d2ebd0aafb2406f378c8f0533bc401cec47814fec56673e814",
+          "signature": "33e1643a43907a4d40ae47e9325c017610916cec96b558765473004c24cf650a5586a509fa0ee1e5a266259dd94bfbd1e97690e3eb0fdd78750a9031781d960e",
+          "tree_size": 4,
+          "witness_pubkey": "884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b",
+          "witnessed_at_ms": 1700000011001
+        }
+      ]
     }
   },
   "evidence": {
@@ -1995,6 +3285,48 @@
     "missing_log_vkey": {
       "conflicting_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\n5Mpn6CfIFEaGpNqnK6U4qh1dckOSTdC7IE5Egb5zgVg=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1KMUNr9VpEf3UAy05Sq46dUVlMZQHKahtPM4Qg1SXmZtV3k2V6STMgJRHcNv+y0h7EoHHvz96xqtyJMk63bkUQI=\n",
       "earlier_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\nBOfhuhjSISbaMsgTPqO32t1+SRI3jNllFAX0unFsg3g=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1O3RQJicSpHe4yHqSvyc2k2/FETOGtMQSQQ+wvOA64R47X8aEDQUhd3YA1ckN7gZi4vxc8c0LXoR/+tzRDAkFgQ=\n",
+      "origin": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633"
+    },
+    "note_at_size_cap": {
+      "conflicting_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\n5Mpn6CfIFEaGpNqnK6U4qh1dckOSTdC7IE5Egb5zgVg=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1KMUNr9VpEf3UAy05Sq46dUVlMZQHKahtPM4Qg1SXmZtV3k2V6STMgJRHcNv+y0h7EoHHvz96xqtyJMk63bkUQI=\n",
+      "earlier_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\nBOfhuhjSISbaMsgTPqO32t1+SRI3jNllFAX0unFsg3g=\n€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€x\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1PzScAyZKfbsitV2wONlavrCQKu3kNW418XPQX0cO0ua+d+kK0K8otHbkpwV7eyuYMClkppVStirgDScMqPcBwM=\n",
+      "log_vkey": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633+3aeb0cd4+AWbNYIuSi4jlDg7+qjP68cQ87+BylLC4fp/gq6ajz3Yz",
+      "origin": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633"
+    },
+    "note_blank_line_between_signatures": {
+      "conflicting_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\n5Mpn6CfIFEaGpNqnK6U4qh1dckOSTdC7IE5Egb5zgVg=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1KMUNr9VpEf3UAy05Sq46dUVlMZQHKahtPM4Qg1SXmZtV3k2V6STMgJRHcNv+y0h7EoHHvz96xqtyJMk63bkUQI=\n",
+      "earlier_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\nBOfhuhjSISbaMsgTPqO32t1+SRI3jNllFAX0unFsg3g=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1O3RQJicSpHe4yHqSvyc2k2/FETOGtMQSQQ+wvOA64R47X8aEDQUhd3YA1ckN7gZi4vxc8c0LXoR/+tzRDAkFgQ=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1O3RQJicSpHe4yHqSvyc2k2/FETOGtMQSQQ+wvOA64R47X8aEDQUhd3YA1ckN7gZi4vxc8c0LXoR/+tzRDAkFgQ=\n",
+      "log_vkey": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633+3aeb0cd4+AWbNYIuSi4jlDg7+qjP68cQ87+BylLC4fp/gq6ajz3Yz",
+      "origin": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633"
+    },
+    "note_over_size_cap": {
+      "conflicting_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\n5Mpn6CfIFEaGpNqnK6U4qh1dckOSTdC7IE5Egb5zgVg=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1KMUNr9VpEf3UAy05Sq46dUVlMZQHKahtPM4Qg1SXmZtV3k2V6STMgJRHcNv+y0h7EoHHvz96xqtyJMk63bkUQI=\n",
+      "earlier_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\nBOfhuhjSISbaMsgTPqO32t1+SRI3jNllFAX0unFsg3g=\n€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€xx\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1Eux2IghktThETiC8qknhjcOENriMixaG+onSG9MbJzRdXEpgxi66fRrFFfyN1Q3Jyumo0o5Fxj93XsrI1o9/Qg=\n",
+      "log_vkey": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633+3aeb0cd4+AWbNYIuSi4jlDg7+qjP68cQ87+BylLC4fp/gq6ajz3Yz",
+      "origin": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633"
+    },
+    "note_with_trailing_blank_lines": {
+      "conflicting_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\n5Mpn6CfIFEaGpNqnK6U4qh1dckOSTdC7IE5Egb5zgVg=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1KMUNr9VpEf3UAy05Sq46dUVlMZQHKahtPM4Qg1SXmZtV3k2V6STMgJRHcNv+y0h7EoHHvz96xqtyJMk63bkUQI=\n",
+      "earlier_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\nBOfhuhjSISbaMsgTPqO32t1+SRI3jNllFAX0unFsg3g=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1O3RQJicSpHe4yHqSvyc2k2/FETOGtMQSQQ+wvOA64R47X8aEDQUhd3YA1ckN7gZi4vxc8c0LXoR/+tzRDAkFgQ=\n\n\n",
+      "log_vkey": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633+3aeb0cd4+AWbNYIuSi4jlDg7+qjP68cQ87+BylLC4fp/gq6ajz3Yz",
+      "origin": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633"
+    },
+    "note_with_trailing_data": {
+      "conflicting_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\n5Mpn6CfIFEaGpNqnK6U4qh1dckOSTdC7IE5Egb5zgVg=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1KMUNr9VpEf3UAy05Sq46dUVlMZQHKahtPM4Qg1SXmZtV3k2V6STMgJRHcNv+y0h7EoHHvz96xqtyJMk63bkUQI=\n",
+      "earlier_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\nBOfhuhjSISbaMsgTPqO32t1+SRI3jNllFAX0unFsg3g=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1O3RQJicSpHe4yHqSvyc2k2/FETOGtMQSQQ+wvOA64R47X8aEDQUhd3YA1ckN7gZi4vxc8c0LXoR/+tzRDAkFgQ=\nnot a signature\n",
+      "log_vkey": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633+3aeb0cd4+AWbNYIuSi4jlDg7+qjP68cQ87+BylLC4fp/gq6ajz3Yz",
+      "origin": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633"
+    },
+    "note_without_final_newline": {
+      "conflicting_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\n5Mpn6CfIFEaGpNqnK6U4qh1dckOSTdC7IE5Egb5zgVg=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1KMUNr9VpEf3UAy05Sq46dUVlMZQHKahtPM4Qg1SXmZtV3k2V6STMgJRHcNv+y0h7EoHHvz96xqtyJMk63bkUQI=\n",
+      "earlier_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\nBOfhuhjSISbaMsgTPqO32t1+SRI3jNllFAX0unFsg3g=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1O3RQJicSpHe4yHqSvyc2k2/FETOGtMQSQQ+wvOA64R47X8aEDQUhd3YA1ckN7gZi4vxc8c0LXoR/+tzRDAkFgQ=",
+      "log_vkey": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633+3aeb0cd4+AWbNYIuSi4jlDg7+qjP68cQ87+BylLC4fp/gq6ajz3Yz",
+      "origin": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633"
+    },
+    "note_without_signatures": {
+      "conflicting_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\n5Mpn6CfIFEaGpNqnK6U4qh1dckOSTdC7IE5Egb5zgVg=\n\n— witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633 OusM1KMUNr9VpEf3UAy05Sq46dUVlMZQHKahtPM4Qg1SXmZtV3k2V6STMgJRHcNv+y0h7EoHHvz96xqtyJMk63bkUQI=\n",
+      "earlier_note": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\n3\nBOfhuhjSISbaMsgTPqO32t1+SRI3jNllFAX0unFsg3g=\n\n",
+      "log_vkey": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633+3aeb0cd4+AWbNYIuSi4jlDg7+qjP68cQ87+BylLC4fp/gq6ajz3Yz",
       "origin": "witness-log/66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633"
     },
     "null_item": null,
