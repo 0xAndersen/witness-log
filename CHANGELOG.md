@@ -26,6 +26,12 @@ you verify dossiers that other people hand you.
 ### Other changes
 
 - `pin-project-lite` 0.2.19 replaces a yanked version.
+- `cross-spawn` 7.1.2 in the JavaScript lockfile fixes three command and
+  argument injection advisories that affect Windows only
+  (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f). It
+  comes in through the MCP SDK that the TypeScript client depends on. The
+  npm packages are not published yet, so this reaches contributors who
+  build from source.
 - [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
   (`curve25519-dalek` 4.1.3) is recorded in `deny.toml` as not
   applicable. It affects only the AVX-512 backend, which this version
