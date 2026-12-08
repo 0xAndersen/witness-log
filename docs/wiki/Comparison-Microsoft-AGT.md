@@ -38,8 +38,11 @@ AGT's audit integrity, per its own specification and changelog:
 - Each entry carries `previous_hash`, and `entry_hash` is SHA-256 over a
   sorted-key JSON of nine fields (§4.4); a Merkle tree over entry hashes
   gives inclusion proofs (§9.3–§9.6).
-- The spec defines no signature over entries or roots. The changelog is
-  explicit about what this means: "The chain is unkeyed, so this raises the
+- The audit spec defines no signature over entries or roots. The toolkit
+  does ship a `SignedAuditEntry` type with Ed25519 signatures (changelog,
+  1.1.0, 2026-03-08), but a signature by the operator's own key does not
+  stop that operator from re-signing a rewritten log. The changelog is
+  explicit about what the default chain means: "The chain is unkeyed, so this raises the
   cost of editing a log rather than preventing it: someone who can rewrite
   the file can also rewrap it with a matching seam."
 - Five optional fields (`arguments_hash`, `approver_did`, `policy_version`,
@@ -52,8 +55,8 @@ AGT's audit integrity, per its own specification and changelog:
 
 | property | AGT audit log | witness-log |
 |---|---|---|
-| tamper evidence | unkeyed hash chain + Merkle tree; detects edits by someone who does not recompute the chain | identity-signed checkpoints; edits break the signature or the root |
-| against the operator rewriting history | not addressed in the shipped implementation (no signature, no anchoring) | witnesses refuse a contradicting head (422) and keep a proof |
+| tamper evidence | hash chain + Merkle tree, unkeyed by default (an optional `SignedAuditEntry` adds the operator's Ed25519 signature); detects edits by someone who cannot recompute or re-sign the chain | identity-signed checkpoints; edits break the signature or the root |
+| against the operator rewriting history | not addressed in the shipped implementation (no third-party anchoring) | witnesses refuse a contradicting head (422) and keep a proof |
 | third parties | none in the audit path | witnesses from ≥2 organisations the verifier chooses |
 | offline verdict | `verify_chain()` → valid / invalid | five verdicts; exit code is the verdict |
 | Merkle construction | `SHA-256(left ‖ right)` (no leaf/node domain separation stated) | RFC 6962 with `0x00`/`0x01` domain separation |
