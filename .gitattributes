@@ -2,3 +2,6 @@
 *.go text eol=lf
 *.sh text eol=lf
 *.py text eol=lf
+# The pinned label-folding tables are compared byte for byte with copies
+# embedded in each verifier; a CRLF checkout on Windows would differ.
+spec/label-folding/*.txt text eol=lf
