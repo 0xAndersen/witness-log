@@ -21,9 +21,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "witness-log release to install in the guest (latest or a tag like v0.3.5)"
+        description: "witness-log release to install in the guest: pinned (the WL_VERSION and WL_SUMS_SHA256 the file pins, as a user pastes it), latest, or a tag like v0.7.2 (its SHA256SUMS is provenance-checked here and pinned into the guest's user-data)"
         required: false
-        default: latest
+        default: pinned
         type: string
 
 permissions:
@@ -59,11 +59,25 @@ jobs:
           VERSION_IN: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          semver='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+          f=deploy/witness/cloud-init.yaml
+          val() { sed -n "s/^ *$1=\"\\([^\"]*\\)\".*/\\1/p" "$f" | head -1; }
           v="$VERSION_IN"
-          [[ "$v" = latest || "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::version must be latest or a tag like v1.2.3"; exit 1; }
-          if [ "$v" = latest ]; then v=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" -q .tag_name); fi
-          echo "tag=$v" >> "$GITHUB_OUTPUT"
-          echo "testing release $v"
+          case "$v" in
+            pinned) v=$(val WL_VERSION) ;;
+            latest) v=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" -q .tag_name) ;;
+          esac
+          # Whatever the API or the file returned is checked again before use.
+          [[ "$v" =~ $semver ]] || { echo "::error::version must be pinned, latest or a tag like v1.2.3 (got '$v')"; exit 1; }
+          mkdir -p release
+          curl -fsSL --retry 3 -o release/SHA256SUMS "https://github.com/${GITHUB_REPOSITORY}/releases/download/$v/SHA256SUMS"
+          WL_REPO="$GITHUB_REPOSITORY" .github/scripts/verify-release.sh "$v" release/SHA256SUMS > /dev/null
+          sums=$(sha256sum < release/SHA256SUMS | cut -d' ' -f1)
+          if [ "$VERSION_IN" = pinned ] && [ "$(val WL_SUMS_SHA256)" != "$sums" ]; then
+            echo "::error file=$f::WL_SUMS_SHA256 is '$(val WL_SUMS_SHA256)'; SHA256SUMS of $v hashes to $sums"; exit 1
+          fi
+          { echo "tag=$v"; echo "sums=$sums"; } >> "$GITHUB_OUTPUT"
+          echo "testing release $v (SHA256SUMS $sums, build provenance verified)"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -84,21 +98,28 @@ jobs:
 
       - name: user-data = cloud-init.yaml with test values + an SSH key
         shell: bash
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+          SUMS: ${{ steps.v.outputs.sums }}
+          SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           ssh-keygen -q -t ed25519 -N '' -f id
-          python3 - "${{ steps.v.outputs.tag }}" "${{ github.sha }}" "$(cat id.pub)" <<'EOF'
-          import sys
-          tag, sha, pub = sys.argv[1:4]
+          python3 - "$TAG" "$SUMS" "$SHA" "$(cat id.pub)" <<'EOF'
+          import re, sys
+          tag, sums, sha, pub = sys.argv[1:5]
+          assert re.fullmatch(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", tag), tag
+          assert re.fullmatch(r"[0-9a-f]{64}", sums), sums
+          assert re.fullmatch(r"[0-9a-f]{40}", sha), sha
           s = open("deploy/witness/cloud-init.yaml").read()
-          for old, new in [('ORG="Your Organisation"', 'ORG="cloud-init CI"'),
-                           ('NAME_BASE="yourorg"', 'NAME_BASE="ci"'),
-                           ('COMPUTE="oracle-cloud"', 'COMPUTE="github-actions-qemu"'),
-                           ('HOST=""', 'HOST="witness-ci.invalid"'),
-                           ('WL_VERSION="latest"', f'WL_VERSION="{tag}"'),
-                           ('WL_REF="v0.7.2"', f'WL_REF="{sha}"')]:
-              assert old in s, old
-              s = s.replace(old, new, 1)
+          def setvar(s, k, v):
+              new, n = re.subn(rf'^(\s*{k}=)"[^"]*"', lambda m: f'{m.group(1)}"{v}"', s, count=1, flags=re.M)
+              assert n == 1, k
+              return new
+          for k, v in [("ORG", "cloud-init CI"), ("NAME_BASE", "ci"), ("COMPUTE", "github-actions-qemu"),
+                       ("HOST", "witness-ci.invalid"), ("WL_VERSION", tag), ("WL_SUMS_SHA256", sums),
+                       ("WL_REF", sha)]:
+              s = setvar(s, k, v)
           s += f"\nssh_authorized_keys:\n  - {pub}\n"
           open("user-data", "w").write(s)
           EOF
@@ -126,12 +147,14 @@ jobs:
 
       - name: inside the guest
         shell: bash
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
         run: |
           set -euo pipefail
           $SSH 'cloud-init status --wait >/dev/null || true; cloud-init status --long || true'
           $SSH 'sudo tail -25 /var/log/witness-log-bootstrap.log'
           $SSH 'sudo grep -q "^\[witness-log-bootstrap\] done" /var/log/witness-log-bootstrap.log'
-          want="witness-log ${{ steps.v.outputs.tag }}"; want="${want/ v/ }"
+          want="witness-log ${TAG#v}"
           got=$($SSH 'witness-log --version')
           echo "binary: $got (want $want)"; test "$got" = "$want"
           $SSH 'systemctl is-active witness-log-witness caddy'
@@ -146,13 +169,15 @@ jobs:
 
       - name: submit a journal from the runner and verify the cosignature
         shell: bash
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
         run: |
           set -euo pipefail
-          tag=${{ steps.v.outputs.tag }}
+          tag=$TAG
           mkdir -p cli && cd cli
           curl -fsSLO "https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag/witness-log-$tag-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSLO "https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag/SHA256SUMS"
-          grep " witness-log-$tag-x86_64-unknown-linux-gnu.tar.gz\$" SHA256SUMS | sha256sum -c -
+          # The SHA256SUMS whose build provenance the resolve step verified.
+          grep " witness-log-$tag-x86_64-unknown-linux-gnu.tar.gz\$" ../release/SHA256SUMS | sha256sum -c -
           tar xzf "witness-log-$tag-x86_64-unknown-linux-gnu.tar.gz" ./witness-log
           cd ..
           python3 -m venv venv && venv/bin/pip install -q "witness-log==${tag#v}"

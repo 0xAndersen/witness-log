@@ -18,6 +18,13 @@ name: deploy-configs
 #            WITNESS_ORG, no volume at /state, and with WITNESS_PUBKEY set a
 #            different key or an empty volume). Then the default build, as
 #            `docker run` users get it.
+#   pins     deploy/witness/cloud-init.yaml installs pinned software: the
+#            witness-log release WL_VERSION, whose SHA256SUMS must hash to
+#            WL_SUMS_SHA256, and Caddy CADDY_VERSION, whose checksum file
+#            must hash to CADDY_SUMS_SHA256. This job downloads both files
+#            from the published releases, checks the witness-log one's
+#            build provenance (release.yml at the tag's commit), and fails
+#            unless both pins match; the error prints the right value.
 #
 # Not tested here: Render's and Fly's own builders, proxies, TLS and disks,
 # and the public URL.
@@ -33,6 +40,8 @@ on:
       - "crates/**"
       - Cargo.lock
       - Cargo.toml
+      - docs/wiki/Operator-Onboarding.md
+      - .github/scripts/verify-release.sh
       - .github/workflows/deploy-configs.yml
   pull_request:
     paths:
@@ -43,6 +52,8 @@ on:
       - "crates/**"
       - Cargo.lock
       - Cargo.toml
+      - docs/wiki/Operator-Onboarding.md
+      - .github/scripts/verify-release.sh
       - .github/workflows/deploy-configs.yml
   workflow_dispatch:
   schedule:
@@ -75,6 +86,45 @@ jobs:
         run: |
           sh -n deploy/witness/docker-entrypoint.sh
           bash -n deploy/smoke-test.sh
+
+  pins:
+    name: cloud-init pins match the published releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: WL_SUMS_SHA256 and CADDY_SUMS_SHA256
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          f=deploy/witness/cloud-init.yaml
+          val() { sed -n "s/^ *$1=\"\\([^\"]*\\)\".*/\\1/p" "$f" | head -1; }
+          wl=$(val WL_VERSION); wl_pin=$(val WL_SUMS_SHA256)
+          cv=$(val CADDY_VERSION); cv_pin=$(val CADDY_SUMS_SHA256)
+          echo "cloud-init.yaml pins witness-log $wl (SHA256SUMS $wl_pin) and Caddy $cv (checksums $cv_pin)"
+          [[ "$wl" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error file=$f::WL_VERSION '$wl' is not a release tag"; exit 1; }
+          [[ "$cv" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error file=$f::CADDY_VERSION '$cv' is not a version"; exit 1; }
+          d=$(mktemp -d)
+          curl -fsSL --retry 3 -o "$d/SHA256SUMS" "https://github.com/${GITHUB_REPOSITORY}/releases/download/$wl/SHA256SUMS"
+          WL_REPO="$GITHUB_REPOSITORY" .github/scripts/verify-release.sh "$wl" "$d/SHA256SUMS" > /dev/null
+          curl -fsSL --retry 3 -o "$d/caddy-sums" "https://github.com/caddyserver/caddy/releases/download/v$cv/caddy_${cv}_checksums.txt"
+          wl_got=$(sha256sum < "$d/SHA256SUMS" | cut -d' ' -f1)
+          cv_got=$(sha256sum < "$d/caddy-sums" | cut -d' ' -f1)
+          bad=0
+          if [ "$wl_pin" != "$wl_got" ]; then
+            echo "::error file=$f::WL_SUMS_SHA256 is '$wl_pin'; SHA256SUMS of witness-log $wl (provenance verified) hashes to $wl_got. Set WL_SUMS_SHA256=\"$wl_got\"."
+            bad=1
+          fi
+          if [ "$cv_pin" != "$cv_got" ]; then
+            echo "::error file=$f::CADDY_SUMS_SHA256 is '$cv_pin'; caddy_${cv}_checksums.txt hashes to $cv_got. Set CADDY_SUMS_SHA256=\"$cv_got\"."
+            bad=1
+          fi
+          [ "$bad" = 0 ] && echo "both pins match the published releases"
+          exit "$bad"
 
   image:
     needs: configs

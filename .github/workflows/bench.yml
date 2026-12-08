@@ -78,17 +78,31 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: bench-baseline
           path: ${{ runner.temp }}/bench
-      - run: |
+      - name: commit the baseline to main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
           python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$RUNNER_TEMP/bench/benches/baseline.json"
           cp "$RUNNER_TEMP/bench/benches/baseline.json" benches/baseline.json
-          git config user.name "0xAndersen"
-          git config user.email "321999970+0xAndersen@users.noreply.github.com"
+          # The workflow's bot is the author, never a person's account.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add benches/baseline.json
           git diff --cached --quiet && { echo "baseline unchanged"; exit 0; }
           git commit -m "bench: baseline measured on GitHub-hosted ubuntu-24.04"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          # The header reaches git through its environment only, for the
+          # pull and the push: not in argv, not in any config file.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
           git pull --rebase origin main
           git push origin HEAD:main

@@ -32,7 +32,10 @@ FLY = os.path.join(ROOT, "deploy", "fly", "fly.toml")
 FLY_README = os.path.join(ROOT, "deploy", "fly", "README.md")
 ENTRYPOINT = os.path.join(ROOT, "deploy", "witness", "docker-entrypoint.sh")
 ONBOARDING = os.path.join(ROOT, "docs", "wiki", "Operator-Onboarding.md")
-RENDER_BUTTON = "https://render.com/deploy?repo=https://github.com/0xAndersen/witness-log"
+# Operators deploy on Render from their own fork, pinned to a release branch;
+# a button for this repository would build whatever `main` holds.
+RENDER_FORK = "https://render.com/deploy?repo=https://github.com/<you>/witness-log/tree/<branch>"
+RENDER_UPSTREAM = re.compile(r"render\.com/deploy\?repo=https://github\.com/0xAndersen/witness-log(?!/tree/v\d)")
 
 STATE = "/state"
 HEALTH = "/health"
@@ -239,8 +242,11 @@ def check():
             problems.append(f"{name}: set WITNESS_COMPUTE so verifiers can score the compute provider")
     try:
         onboarding = open(ONBOARDING, encoding="utf-8").read()
-        if RENDER_BUTTON not in onboarding:
-            problems.append(f"{rel(ONBOARDING)}: no Deploy to Render link ({RENDER_BUTTON})")
+        if RENDER_FORK not in onboarding:
+            problems.append(f"{rel(ONBOARDING)}: no Deploy to Render link for the operator's fork ({RENDER_FORK})")
+        if RENDER_UPSTREAM.search(onboarding):
+            problems.append(f"{rel(ONBOARDING)}: a Deploy to Render link for this repository builds its main branch; "
+                            "point operators at their fork pinned to a release, or at a release tag")
         if "deploy/fly" not in onboarding:
             problems.append(f"{rel(ONBOARDING)}: does not point to deploy/fly")
         if "WITNESS_PUBKEY" not in onboarding:

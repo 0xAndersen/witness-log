@@ -1,18 +1,33 @@
 name: docker
 
 # Multi-arch witness image: ghcr.io/0xandersen/witness-log:<version> and :latest
-# (linux/amd64, linux/arm64), built from deploy/witness/Dockerfile.release.
+# (linux/amd64, linux/arm64), built from deploy/witness/Dockerfile.release
+# as it is at the release tag.
 #
-# Binaries come from the GitHub release when it has them (checked against
-# its SHA256SUMS); for an architecture the release lacks, the tag is
-# compiled natively on a runner of that architecture (ubuntu-24.04-arm for
-# arm64), never under QEMU. The Dockerfile only copies files on the target
-# platform, so the multi-arch build needs no emulation either.
+# Binaries come from the GitHub release when it has them: SHA256SUMS must
+# carry a build-provenance attestation from release.yml at the tag's commit
+# (.github/scripts/verify-release.sh), and the archive must match it. For
+# an architecture the release lacks, or a release from before build
+# provenance (v0.6.1), the tag is compiled natively on a runner of that
+# architecture (ubuntu-24.04-arm for arm64), never under QEMU. The
+# Dockerfile only copies files on the target platform, so the multi-arch
+# build needs no emulation either.
+#
+# The pushed image gets its own build-provenance attestation, stored with
+# the repository and pushed to the registry next to the image:
+#
+#   gh attestation verify oci://ghcr.io/0xandersen/witness-log:<version> \
+#     --repo 0xAndersen/witness-log \
+#     --signer-workflow 0xAndersen/witness-log/.github/workflows/docker.yml \
+#     --deny-self-hosted-runners
 #
 # Triggers: a pushed v* tag (waits for release.yml to publish assets, then
 # falls back to compiling), or a manual run with the tag. A release created
 # by release.yml's own dispatch path creates its tag with the Actions token,
-# which does not trigger this workflow: run it by hand then.
+# which does not trigger this workflow: run it by hand then, preferably
+# with the tag as the ref (`gh workflow run docker.yml --ref vX.Y.Z -f
+# tag=vX.Y.Z`), so the image's provenance names the tag's commit as its
+# source as well.
 
 on:
   push:
@@ -20,7 +35,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to package, e.g. v0.3.5"
+        description: "Release tag to package, e.g. v0.7.2"
         required: true
         type: string
       latest:
@@ -48,6 +63,16 @@ jobs:
           - { arch: amd64, runner: ubuntu-24.04, triple: x86_64-unknown-linux-gnu }
           - { arch: arm64, runner: ubuntu-24.04-arm, triple: aarch64-unknown-linux-gnu }
     steps:
+      - name: tag is a release tag
+        shell: bash
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::tag must look like v1.2.3"; exit 1; }
+      # Only the release-verification script, from the workflow's own ref.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: ci
+          sparse-checkout: .github/scripts
       - name: release asset (waits up to 30 min for release.yml)
         id: fetch
         shell: bash
@@ -56,11 +81,15 @@ jobs:
           TRIPLE: ${{ matrix.triple }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::tag must look like v1.2.3"; exit 1; }
           attested() { # v0.6.1 and later carry build provenance from release.yml
             local c=${1#v}; c=${c%%-*}; local a b p; IFS=. read -r a b p <<< "$c"
             [ "$a" -gt 0 ] || [ "$b" -gt 6 ] || { [ "$b" -eq 6 ] && [ "$p" -ge 1 ]; }
           }
+          if ! attested "$TAG"; then
+            echo "release ${TAG} predates build provenance; compiling the tag natively instead of trusting its assets"
+            echo "source=build" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           asset="witness-log-${TAG}-${TRIPLE}.tar.gz"
           mkdir -p out dl
           for i in $(seq 1 60); do
@@ -70,14 +99,11 @@ jobs:
                 cd dl
                 curl -fsSLO "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${asset}"
                 curl -fsSLO "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/SHA256SUMS"
-                if attested "$TAG"; then
-                  gh attestation verify SHA256SUMS --repo "$GITHUB_REPOSITORY" \
-                    --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --deny-self-hosted-runners
-                fi
+                WL_REPO="$GITHUB_REPOSITORY" ../ci/.github/scripts/verify-release.sh "$TAG" SHA256SUMS > /dev/null
                 grep " ${asset}\$" SHA256SUMS | sha256sum -c -
                 tar xzf "$asset" ./witness-log
                 install -m 0755 witness-log ../out/witness-log
-                echo "source=release ${TAG} ${asset} (sha256 verified)" >> "$GITHUB_OUTPUT"
+                echo "source=release ${TAG} ${asset} (provenance and sha256 verified)" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
               echo "release ${TAG} is published without ${asset}; compiling the tag natively"
@@ -101,19 +127,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p out
           cd src
           cargo build --release --locked -p witness-log-cli
           strip target/release/witness-log
           install -m 0755 target/release/witness-log ../out/witness-log
       - name: check
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          SOURCE: ${{ steps.fetch.outputs.source }}
         run: |
           set -euo pipefail
           file out/witness-log
           v=$(out/witness-log --version)
           echo "$v"
           test "$v" = "witness-log ${TAG#v}" || { echo "::error::binary says '$v', expected witness-log ${TAG#v}"; exit 1; }
-          echo "${{ matrix.arch }}: ${{ steps.fetch.outputs.source }} -> $v" >> "$GITHUB_STEP_SUMMARY"
+          echo "${ARCH}: ${SOURCE} -> $v" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bin-${{ matrix.arch }}
@@ -125,11 +155,16 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      packages: write
+      packages: write     # push to ghcr.io
+      id-token: write     # sign the image's build provenance (Sigstore)
+      attestations: write # store it with the repository
     steps:
+      # The Dockerfile and entrypoint as released, not as on the branch the
+      # workflow was dispatched from.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          ref: refs/tags/${{ env.TAG }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: bin-amd64
@@ -141,18 +176,24 @@ jobs:
       - name: tags
         id: tags
         shell: bash
+        env:
+          MOVE_LATEST: ${{ github.event_name == 'push' || inputs.latest }}
         run: |
           set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::tag must look like v1.2.3"; exit 1; }
           chmod 0755 deploy/witness/bin/*/witness-log
           v="${TAG#v}"
           tags="${IMAGE}:${v}"
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::tag must look like v1.2.3"; exit 1; }
-          latest="${{ github.event_name == 'push' || inputs.latest }}"
+          latest="$MOVE_LATEST"
           case "$v" in *-*) latest=false ;; esac   # pre-releases never move :latest
           [ "$latest" = "true" ] && tags="${tags},${IMAGE}:latest"
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "tags=$tags" >> "$GITHUB_OUTPUT"
-          echo "tags: $tags"
+          revision=$(git rev-parse HEAD)
+          {
+            echo "version=$v"
+            echo "tags=$tags"
+            echo "revision=$revision"
+          } >> "$GITHUB_OUTPUT"
+          echo "tags: $tags (from $TAG at $revision)"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
         with:
@@ -171,6 +212,8 @@ jobs:
           load: true
       - name: smoke test (first start, /health, same key after restart)
         shell: bash
+        env:
+          VERSION: ${{ steps.tags.outputs.version }}
         run: |
           set -euo pipefail
           docker run -d --name wl-smoke -p 7380:7380 -v wstate:/state -e WITNESS_ORG="CI Smoke Test" witness-log:smoke
@@ -181,8 +224,9 @@ jobs:
           k2=$(curl -fsS http://127.0.0.1:7380/ | jq -r .pubkey_hex)
           docker logs wl-smoke
           test -n "$k1" && test "$k1" = "$k2"
-          test "$(curl -fsS http://127.0.0.1:7380/ | jq -r .software)" = "witness-log ${{ steps.tags.outputs.version }}"
+          test "$(curl -fsS http://127.0.0.1:7380/ | jq -r .software)" = "witness-log ${VERSION}"
       - name: build and push linux/amd64 + linux/arm64
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: deploy/witness
@@ -196,20 +240,32 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
             org.opencontainers.image.description=c2sp.org/tlog-witness witness for witness-log agent audit logs
             org.opencontainers.image.version=${{ env.TAG }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ steps.tags.outputs.revision }}
           annotations: |
             index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
             index:org.opencontainers.image.licenses=Apache-2.0
             index:org.opencontainers.image.description=c2sp.org/tlog-witness witness for witness-log agent audit logs
+            index:org.opencontainers.image.revision=${{ steps.tags.outputs.revision }}
           push: true
+      # SLSA build provenance for the pushed multi-arch index, by digest.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
       - name: summary
         shell: bash
+        env:
+          VERSION: ${{ steps.tags.outputs.version }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           {
-            echo "## ${IMAGE}:${{ steps.tags.outputs.version }}"
-            echo "platforms: linux/amd64, linux/arm64; tags: ${{ steps.tags.outputs.tags }}"
+            echo "## ${IMAGE}:${VERSION}"
+            echo "platforms: linux/amd64, linux/arm64; tags: ${TAGS}; digest: \`${DIGEST}\`"
             echo "First push creates a private package: set it public once (package settings, Change visibility)."
             echo '```'
-            echo 'docker run -d --name witness-log --restart unless-stopped -p 7380:7380 -v witness-log:/state -e WITNESS_ORG="Your Org" ghcr.io/0xandersen/witness-log:latest'
+            echo "gh attestation verify oci://${IMAGE}:${VERSION} --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/docker.yml --deny-self-hosted-runners"
+            echo "docker run -d --name witness-log --restart unless-stopped -p 7380:7380 -v witness-log:/state -e WITNESS_ORG=\"Your Org\" ${IMAGE}:${VERSION}@${DIGEST}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

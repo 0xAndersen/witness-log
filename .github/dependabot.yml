@@ -1,14 +1,93 @@
-# Keep CI actions current, grouped into one monthly PR. Rust dependencies
-# get security updates only (enable them under Settings -> Code security):
-# a version-update PR raises the minimum versions in Cargo.toml, which for
-# a library only narrows what downstream crates can resolve and can break
-# the declared MSRV (rust-version = "1.75").
+# Dependency updates, grouped into one pull request per ecosystem and
+# directory, with few open at a time. Every ecosystem waits a week after a
+# release before proposing it (cooldown), so a compromised release that is
+# yanked within days never reaches a pull request here.
+#
+# Cargo: lockfile-only. A version-update PR that raised the minimum
+# versions in Cargo.toml would, for a library, only narrow what downstream
+# crates can resolve and could break the declared MSRV (rust-version =
+# "1.75"); updating Cargo.lock keeps every build and the CI audit
+# (cargo-deny) current without that. The CI msrv job catches a lockfile
+# update that needs a newer compiler. Security updates (Settings -> Code
+# security) still apply on top of this.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
     groups:
       actions:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directories:
+      - /
+      - /crates/witness-log-python
+      - /clients/node
+      - /fuzz
+    schedule:
+      interval: weekly
+      day: monday
+    versioning-strategy: lockfile-only
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /clients
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directory: /clients/go
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      gomod:
+        patterns: ["*"]
+
+  # The Pages browser test's hash-pinned playwright (pages.yml).
+  - package-ecosystem: pip
+    directory: /.github/pages-test
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
+    groups:
+      pip:
+        patterns: ["*"]
+
+  # Base images of deploy/witness/Dockerfile (rust, debian). Not pinned by
+  # digest yet; Dockerfile.release takes its base from ARG BASE, which
+  # Dependabot does not follow.
+  - package-ecosystem: docker
+    directory: /deploy/witness
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
         patterns: ["*"]

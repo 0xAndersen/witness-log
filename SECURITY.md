@@ -58,18 +58,69 @@ From v0.6.1, every asset of a GitHub release (the CLI archives and
 `SHA256SUMS`) carries a SLSA build-provenance attestation, signed through
 Sigstore by `.github/workflows/release.yml`. `SHA256SUMS` alone only
 proves a download matches what is in the release; the attestation proves
-the release workflow built it from the tagged commit:
+the release workflow built it on a GitHub-hosted runner, and
+`--source-digest` binds it to the commit the release tag points to (read
+with git, not from the release; releases are cut by dispatching
+`release.yml` from `main`, so the source ref is `refs/heads/main` and the
+digest is the check that matters):
 
 ```sh
+VER=v0.7.2
+COMMIT=$(git ls-remote https://github.com/0xAndersen/witness-log "refs/tags/$VER^{}" | cut -f1)
+[ -n "$COMMIT" ] || COMMIT=$(git ls-remote https://github.com/0xAndersen/witness-log "refs/tags/$VER" | cut -f1)
 gh attestation verify SHA256SUMS --repo 0xAndersen/witness-log \
   --signer-workflow 0xAndersen/witness-log/.github/workflows/release.yml \
-  --deny-self-hosted-runners
+  --source-digest "$COMMIT" --deny-self-hosted-runners
 sha256sum --ignore-missing -c SHA256SUMS
 ```
 
-The GitHub Action and the project's Docker image build run that check
-themselves. PyPI wheels carry PEP 740 attestations from Trusted
-Publishing; npm packages carry npm provenance.
+**Without a GitHub login.** `gh attestation verify` needs a signed-in
+GitHub CLI. Releases from v0.7.2 on also carry the attestation as a
+Sigstore bundle, `witness-log-<tag>.sigstore.json` (one bundle covering
+every asset), which either tool below checks against the public Sigstore
+instance, with no GitHub account: the certificate must name
+`release.yml` run on `refs/heads/main` (how releases are cut; a release
+made by pushing the tag instead names `refs/tags/<tag>`), issued to
+GitHub Actions, at the commit the tag points to (`$COMMIT`, from
+`git ls-remote` as above).
+
+```sh
+curl -fsSLO "https://github.com/0xAndersen/witness-log/releases/download/$VER/witness-log-$VER.sigstore.json"
+
+# sigstore-python (pip install sigstore); `verify github` also fixes the
+# issuer to GitHub Actions' (https://token.actions.githubusercontent.com)
+python3 -m sigstore verify github --bundle "witness-log-$VER.sigstore.json" \
+  --cert-identity https://github.com/0xAndersen/witness-log/.github/workflows/release.yml@refs/heads/main \
+  --repository 0xAndersen/witness-log --sha "$COMMIT" \
+  SHA256SUMS
+
+# or cosign 2.4 or later (cosign 3 reads this bundle format without --new-bundle-format)
+cosign verify-blob-attestation --new-bundle-format --bundle "witness-log-$VER.sigstore.json" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/0xAndersen/witness-log/.github/workflows/release.yml@refs/heads/main \
+  --certificate-github-workflow-sha "$COMMIT" \
+  --type https://slsa.dev/provenance/v1 \
+  SHA256SUMS
+
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+Either one proves the same as the `gh` command except the runner check
+(`--deny-self-hosted-runners`); `release.yml` only runs on GitHub-hosted
+runners.
+
+The GitHub Action, the project's Docker image build, `cloud-init.yaml`'s
+CI pin check and `publish-crates.yml` run that check themselves
+(`.github/scripts/verify-release.sh`). Release images from 0.7.2 on carry
+their own attestation from `.github/workflows/docker.yml`:
+
+```sh
+gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.2 --repo 0xAndersen/witness-log \
+  --signer-workflow 0xAndersen/witness-log/.github/workflows/docker.yml --deny-self-hosted-runners
+```
+
+PyPI wheels carry PEP 740 attestations from Trusted Publishing; npm
+packages carry npm provenance.
 
 ## Known, disclosed limitations
 

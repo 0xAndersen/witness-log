@@ -22,18 +22,32 @@ witness init` printed it (or `GET /` returns under `directory_entry`):
    `deploy/witness/AGENT_OPERATOR.md` (an agent does it for you), or one
    click on Render or Fly.io (`docs/wiki/Operator-Onboarding.md`, "Deploy
    in one click").
-2. Open a pull request adding `witnesses/<org>-<name>.json`, which is
-   `curl -fsS https://<your witness>/ | jq .directory_entry`. CI runs
-   `registry/validate.py`: well-formed, 64 lowercase hex key, a real
-   `operator_org` (not `unspecified`), an `https://` URL that is not a
-   loopback or other non-public address, no invisible or control
-   characters in the name or organisation, no duplicate key or name, and, when the URL is
-   reachable, that `GET /` serves the same `pubkey_hex` **and** the same
-   `directory_entry.operator_org`. The live check is skipped with a note
-   when the URL cannot be reached from CI (`--offline` skips it entirely;
-   `--require-live` makes unreachable an error, which is what the
-   `register-witness` workflow uses). `python -m pytest registry` runs the
+2. As soon as `GET /` answers over `https://`, open a pull request from
+   your fork adding `witnesses/<key name>.json`, the key name with every
+   character other than letters, digits, `.`, `_` and `-` turned into `-`
+   (`witness.example/w1` → `witnesses/witness.example-w1.json`, the name
+   the `register-witness` workflow writes), whose content is
+   `curl -fsS https://<your witness>/ | jq .directory_entry`. The seven
+   days of uptime that make a founding operator (`GOVERNANCE.md`) count
+   after registration. CI runs
+   `registry/validate.py --offline` on it: well-formed, 64 lowercase hex
+   key, a real `operator_org` (not `unspecified`), an `https://` URL that
+   is not a loopback or other non-public address, no invisible or control
+   characters in the name or organisation, no duplicate key or name. CI
+   does **not** contact your witness. The live cross-check, that `GET /`
+   serves the same `pubkey_hex` **and** the same
+   `directory_entry.operator_org`, is run by the maintainer who reviews
+   the pull request (`python3 registry/validate.py --require-live`) and by
+   the `register-witness` workflow; run it yourself before you open the
+   pull request (without `--offline` it checks every reachable entry and
+   notes the unreachable ones). `python -m pytest registry` runs the
    script's own tests.
+
+   A pull request may change registry entries or the registry tooling
+   (`registry/*.py`, `registry/tests/`), never both: CI fails one that
+   does, because CI checks the entries with the pull request's own copy
+   of the tooling. Changes under `registry/` need the maintainer's review
+   (`.github/CODEOWNERS`).
 3. Keep it running. A verifier who adds your entry and sees cosignatures
    from it is the only thing that makes your witness count.
 
@@ -103,7 +117,7 @@ network's first real milestone.
 
 `registry/status.py` probes every entry here (`GET /` and `GET /health`,
 and checks the served key against the entry) and keeps 7 days of samples.
-The `status` workflow runs it once an hour and publishes the result to
+The `status` workflow runs it every six hours and publishes the result to
 the orphan branch `status` (never to main):
 
 - page: <https://github.com/0xAndersen/witness-log/blob/status/STATUS.md>

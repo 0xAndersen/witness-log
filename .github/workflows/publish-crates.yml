@@ -1,16 +1,30 @@
 name: publish-crates
 
-# Publish witness-log-core, -network and -cli to crates.io from a tag, in
-# dependency order, without the token ever leaving GitHub: it lives in the
-# `crates-io` environment as CARGO_REGISTRY_TOKEN. Idempotent: a crate
-# version that is already on crates.io is skipped, so re-running after a
-# partial failure publishes only what is missing.
+# Publish witness-log-core, -network and -cli to crates.io from a release
+# tag, in dependency order. Run it after release.yml has published the
+# GitHub release for the tag (RELEASING.md). Before anything is uploaded:
+#   - the tag must be a commit on main and equal the Cargo.toml version;
+#   - the release's SHA256SUMS must carry release.yml's build-provenance
+#     attestation for the tag's commit, which release.yml only produces
+#     after its gates (tests, cargo-deny) passed on that commit.
+#
+# Authentication is crates.io Trusted Publishing: the job exchanges its
+# GitHub OIDC token for a crates.io token that lasts about 30 minutes and
+# is revoked when the job ends (rust-lang/crates-io-auth-action). Each crate
+# needs a trusted publisher on crates.io once (RELEASING.md): repository
+# 0xAndersen/witness-log, workflow publish-crates.yml, environment
+# crates-io. Until that is set up the job falls back, with a warning, to
+# the long-lived CARGO_REGISTRY_TOKEN secret of the `crates-io`
+# environment; delete that secret once trusted publishing works.
+#
+# Idempotent: a crate version already on crates.io is skipped, so re-running
+# after a partial failure publishes only what is missing.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to publish, e.g. v0.3.5 (must match Cargo.toml version)"
+        description: "Release tag to publish, e.g. v0.7.2 (must match Cargo.toml version; release.yml must have released it)"
         required: true
         type: string
 
@@ -21,6 +35,10 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     environment: crates-io
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # crates.io Trusted Publishing (OIDC)
     steps:
       - name: tag is a version tag
         env:
@@ -32,22 +50,54 @@ jobs:
         with:
           persist-credentials: false
           ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0 # origin/main, for the ancestry check
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      - name: tag matches Cargo.toml version
+      - name: tag is on main and matches Cargo.toml version
         shell: bash
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" >/dev/null || { echo "::error::$TAG is not a tag"; exit 1; }
+          set -euo pipefail
+          commit=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}") || { echo "::error::$TAG is not a tag"; exit 1; }
+          git merge-base --is-ancestor "$commit" origin/main || { echo "::error::$TAG ($commit) is not on main"; exit 1; }
           v=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
           test "v$v" = "$TAG" || { echo "::error::tag $TAG does not match Cargo.toml version $v"; exit 1; }
           echo "VERSION=$v" >> "$GITHUB_ENV"
+      - name: release.yml released this tag (build provenance at the tag's commit)
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+          d=$(mktemp -d)
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$d" \
+            || { echo "::error::no GitHub release with SHA256SUMS for $TAG: run release.yml for it first"; exit 1; }
+          gh attestation verify "$d/SHA256SUMS" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-digest "$commit" --deny-self-hosted-runners
+      - name: crates.io token (Trusted Publishing)
+        id: auth
+        continue-on-error: true # until each crate's trusted publisher exists; see the next step
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: publish in dependency order
         shell: bash
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          OIDC_TOKEN: ${{ steps.auth.outputs.token }}
+          LEGACY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          test -n "$CARGO_REGISTRY_TOKEN" || { echo "::error::CARGO_REGISTRY_TOKEN is not set in the crates-io environment"; exit 1; }
+          set -euo pipefail
+          if [ -n "$OIDC_TOKEN" ]; then
+            export CARGO_REGISTRY_TOKEN="$OIDC_TOKEN"
+            echo "publishing with a short-lived Trusted Publishing token"
+          elif [ -n "$LEGACY_TOKEN" ]; then
+            export CARGO_REGISTRY_TOKEN="$LEGACY_TOKEN"
+            echo "::warning::crates.io Trusted Publishing is not set up for these crates; publishing with the long-lived CARGO_REGISTRY_TOKEN secret. Add the trusted publisher on crates.io for each crate, then delete the secret (RELEASING.md)."
+          else
+            echo "::error::no crates.io credential: configure Trusted Publishing for each crate on crates.io (RELEASING.md)"
+            exit 1
+          fi
           for crate in witness-log-core witness-log-network witness-log-cli; do
             code=$(curl -s -o /dev/null -w '%{http_code}' -A "witness-log-release (github actions)" \
                    "https://crates.io/api/v1/crates/$crate/$VERSION")
@@ -64,7 +114,7 @@ jobs:
             fi
             echo "::endgroup::"
             # The index needs a moment before a dependent crate can resolve it.
-            for i in $(seq 1 30); do
+            for _ in $(seq 1 30); do
               sleep 10
               code=$(curl -s -o /dev/null -w '%{http_code}' -A "witness-log-release (github actions)" \
                      "https://crates.io/api/v1/crates/$crate/$VERSION")

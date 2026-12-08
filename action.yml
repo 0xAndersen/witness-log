@@ -6,15 +6,17 @@
 #       identity: ${{ vars.AGENT_IDENTITY }}
 #       directory: trusted-directory.json
 #
-# Downloads the released `witness-log` CLI for the runner, checks it against
-# the release's SHA256SUMS (a mismatch fails the step), runs
+# Downloads the released `witness-log` CLI for the runner, checks that the
+# release's SHA256SUMS carries a build-provenance attestation from this
+# repository's release workflow at the commit the release tag points to,
+# checks the archive against SHA256SUMS (a mismatch fails the step), runs
 # `witness-log verify` and fails the step unless the verdict is WITNESSED
 # (exit 0); `fail-on` relaxes that. Outputs carry the verdict and the
 # `--json` report; the job summary explains it in plain words.
 #
 # Every input reaches the scripts through `env:`, never by `${{ }}`
 # interpolation inside `run:`, so an input cannot inject shell code. The
-# token is used only to read this repository's releases.
+# token is used only to read this repository's releases and attestations.
 #
 # Documentation: docs/wiki/GitHub-Action.md. Tests:
 # .github/workflows/action-test.yml.
@@ -71,7 +73,7 @@ inputs:
     required: false
     default: not-witnessed
   version:
-    description: "witness-log release to run: `v0.5.0` or later, or `latest`. Empty: the action's own tag when it is a version (`uses: 0xAndersen/witness-log@v0.7.2`), otherwise the latest release."
+    description: "witness-log release to run: `v0.6.1` or later, or `latest`. Empty: the action's own tag when it is a version (`uses: 0xAndersen/witness-log@v0.7.2`), otherwise the latest release. A release found as `latest` (not named by you) must carry build provenance, and its check cannot be turned off."
     required: false
     default: ""
   token:
@@ -79,7 +81,7 @@ inputs:
     required: false
     default: ${{ github.token }}
   verify-provenance:
-    description: "For witness-log v0.6.1 and later, check with `gh attestation verify` that SHA256SUMS was built by the project's release workflow before trusting it (`true`; skipped with a notice when there is no gh CLI or token). `false` skips that check, for runners that cannot reach GitHub's attestation API or Sigstore; the SHA-256 check always runs."
+    description: "Check with `gh attestation verify` that SHA256SUMS was built by the project's release workflow from the commit the release tag points to, before trusting it (`true`). It needs the gh CLI, the token and git; without them the step fails. `false` is the explicit opt-out, for runners that cannot reach GitHub's attestation API or Sigstore: accepted only together with an explicit `version` (or a version tag in `uses:`), and the step then warns that only the SHA-256 check ran. It is refused when the version is resolved as `latest`."
     required: false
     default: "true"
 
@@ -109,8 +111,11 @@ outputs:
     description: Distinct independent operators among those receipts (WITNESSED needs 2).
     value: ${{ steps.verify.outputs.independent-operators }}
   version:
-    description: The witness-log release that ran, e.g. v0.5.0.
+    description: The witness-log release that ran, e.g. v0.7.2.
     value: ${{ steps.resolve.outputs.version }}
+  provenance:
+    description: "`verified` when the build-provenance attestation of SHA256SUMS was checked (release.yml, the tag's commit); `skipped` when verify-provenance was false."
+    value: ${{ steps.install.outputs.provenance }}
 
 runs:
   using: composite
@@ -157,27 +162,40 @@ runs:
           case "$p" in */_actions/*/*/*) ref=${p##*/} ;; esac
         fi
 
+        # `resolved` is true when the release was looked up (latest), not
+        # named by the caller: whoever can mark a release as latest then
+        # chooses what runs, so such a release must carry build provenance
+        # and the provenance check cannot be turned off for it.
         v=$(printf '%s' "${WL_VERSION_INPUT:-}" | tr -d '[:space:]')
+        resolved=false
         if [ -n "$v" ] && [ "$v" != latest ]; then
           given=$v
           case "$v" in v*) ;; *) v="v$v" ;; esac
-          [[ "$v" =~ $semver ]] || die "version '$given' is not a release tag such as v0.5.0 (or latest)"
+          [[ "$v" =~ $semver ]] || die "version '$given' is not a release tag such as v0.7.2 (or latest)"
           from="the version input"
         elif [ -z "$v" ] && [[ "$ref" =~ $semver ]]; then
           v=$ref
           from="the action ref"
         else
           v=$(latest_tag)
-          [[ "$v" =~ $semver ]] || die "could not resolve the latest witness-log release from the GitHub API; set the version input (for example version: v0.5.0)"
+          [[ "$v" =~ $semver ]] || die "could not resolve the latest witness-log release from the GitHub API; set the version input (for example version: v0.7.2)"
           from="the latest release"
+          resolved=true
         fi
 
-        # 0.5.0 introduced the exit codes this action reads: INVALID is 40
-        # (it was 30) and a sub-majority WITNESSED is 11 by default.
+        # v0.6.1 is the first release whose assets carry a build-provenance
+        # attestation (and 0.5.0 introduced the exit codes this action
+        # reads: INVALID is 40, a sub-majority WITNESSED is 11). Anything
+        # older is refused, whether named or resolved: a release marked as
+        # latest that predates provenance is exactly what someone who can
+        # edit releases would point this action at.
         core=${v#v}; core=${core%%-*}
-        major=${core%%.*}; rest=${core#*.}; minor=${rest%%.*}
-        if [ "$major" -eq 0 ] && [ "$minor" -lt 5 ]; then
-          die "witness-log $v is older than v0.5.0. Before 0.5.0 a failed check exited 30 (now 40) and a sub-majority WITNESSED exited 0 (now 11), so this action cannot read its verdicts. Use version v0.5.0 or later."
+        IFS=. read -r major minor patch <<< "$core"
+        if ! { [ "$major" -gt 0 ] || [ "$minor" -gt 6 ] || { [ "$minor" -eq 6 ] && [ "$patch" -ge 1 ]; }; }; then
+          if [ "$resolved" = true ]; then
+            die "the release marked latest is witness-log $v, older than v0.6.1, the first release with build provenance. A resolved release must carry provenance, so this is refused. Set the version input to a release tag, v0.6.1 or later."
+          fi
+          die "witness-log $v is older than v0.6.1, the first release whose assets carry build provenance (this action checks it). Use version v0.6.1 or later."
         fi
 
         exe=witness-log
@@ -203,6 +221,7 @@ runs:
         echo "witness-log $v (from $from), $target"
         {
           echo "version=$v"
+          echo "resolved=$resolved"
           echo "target=$target"
           echo "exe=$exe"
           echo "asset=$asset"
@@ -223,6 +242,7 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.token }}
         WL_VERSION: ${{ steps.resolve.outputs.version }}
+        WL_RESOLVED: ${{ steps.resolve.outputs.resolved }}
         WL_TARGET: ${{ steps.resolve.outputs.target }}
         WL_EXE: ${{ steps.resolve.outputs.exe }}
         WL_ASSET: ${{ steps.resolve.outputs.asset }}
@@ -257,27 +277,49 @@ runs:
         # checked exactly like a downloaded one.
         fetch SHA256SUMS "$work" \
           || die "could not download SHA256SUMS of witness-log $WL_VERSION ($release_url). If the release was tagged minutes ago its assets may still be building."
-        # From v0.6.1 every release asset, SHA256SUMS included, carries a
-        # build-provenance attestation from release.yml. Checking it ties
-        # SHA256SUMS (and so the archive) to the workflow that built it, not
-        # only to whoever could upload release assets.
-        core=${WL_VERSION#v}; core=${core%%-*}
-        IFS=. read -r vmaj vmin vpat <<< "$core"
-        provenance="not checked"
-        if [ "$vmaj" -gt 0 ] || [ "$vmin" -gt 6 ] || { [ "$vmin" -eq 6 ] && [ "$vpat" -ge 1 ]; }; then
-          case "${WL_VERIFY_PROVENANCE:-true}" in
-            false) provenance="not checked (verify-provenance: false)" ;;
-            *)
-              if ! command -v gh >/dev/null 2>&1 || [ -z "${GH_TOKEN:-}" ]; then
-                provenance="not checked (needs the gh CLI and a token)"
-                echo "::notice title=witness-log::build provenance of witness-log $WL_VERSION not checked: it needs the gh CLI and a token; relying on SHA256SUMS"
-              else
-                out=$(gh attestation verify "$work/SHA256SUMS" --repo "$repo" \
-                        --signer-workflow "$repo/.github/workflows/release.yml" --deny-self-hosted-runners 2>&1) \
-                  || die "SHA256SUMS of witness-log $WL_VERSION has no valid build-provenance attestation from $repo's release workflow: $(printf '%s' "$out" | tail -3). Refusing to run it. (Set verify-provenance: false only if this runner cannot reach GitHub's attestation API or Sigstore.)"
-                provenance="build provenance verified (release.yml)"
-              fi ;;
-          esac
+        # Every release from v0.6.1 (the oldest this action runs) carries a
+        # build-provenance attestation on each asset, SHA256SUMS included.
+        # Checking it ties SHA256SUMS, and so the archive, to release.yml
+        # running on a GitHub-hosted runner at the commit the release tag
+        # points to (--source-digest), not only to whoever could upload
+        # release assets or create a release. The tag's commit is read with
+        # git, not from the release API. The check is mandatory; the one
+        # opt-out is verify-provenance: false with a version the caller
+        # named, and it is refused for a release resolved as latest.
+        tag_commit() { # the commit refs/tags/$WL_VERSION points to (annotated or lightweight tag)
+          local refs c
+          refs=$(git ls-remote "https://github.com/$repo.git" "refs/tags/$WL_VERSION" "refs/tags/$WL_VERSION^{}" 2>/dev/null) || return 1
+          c=$(printf '%s\n' "$refs" | awk -v r="refs/tags/$WL_VERSION^{}" '$2 == r { print $1; exit }')
+          [ -n "$c" ] || c=$(printf '%s\n' "$refs" | awk -v r="refs/tags/$WL_VERSION" '$2 == r { print $1; exit }')
+          [[ "$c" =~ ^[0-9a-f]{40}$ ]] || return 1
+          printf '%s' "$c"
+        }
+        case "${WL_VERIFY_PROVENANCE:-true}" in
+          true | false) ;;
+          *) die "verify-provenance must be true or false, not '${WL_VERIFY_PROVENANCE}'" ;;
+        esac
+        if [ "${WL_VERIFY_PROVENANCE:-true}" = false ]; then
+          [ "${WL_RESOLVED:-false}" != true ] \
+            || die "verify-provenance: false is refused when the release is resolved as latest (here witness-log $WL_VERSION): whoever can mark a release as latest would then choose an unchecked binary. Set the version input to the release you mean, or keep the check."
+          provenance="build provenance NOT checked (verify-provenance: false)"
+          provenance_out=skipped
+          echo "::warning title=witness-log::build provenance of witness-log $WL_VERSION NOT checked because verify-provenance is false. Only the SHA-256 check against the release's own SHA256SUMS runs, and that does not detect replaced release assets."
+        else
+          if ! command -v gh >/dev/null 2>&1; then
+            die "checking the build provenance of witness-log $WL_VERSION needs the gh CLI, which this runner does not have. Install gh, or, with an explicit version, set verify-provenance: false to run without the check."
+          fi
+          [ -n "${GH_TOKEN:-}" ] \
+            || die "checking the build provenance of witness-log $WL_VERSION needs a token (the token input is empty). Pass one, or, with an explicit version, set verify-provenance: false to run without the check."
+          command -v git >/dev/null 2>&1 \
+            || die "checking the build provenance of witness-log $WL_VERSION needs git, to read the commit of tag $WL_VERSION. Install git, or, with an explicit version, set verify-provenance: false to run without the check."
+          commit=$(tag_commit) \
+            || die "could not read the commit of tag $WL_VERSION from https://github.com/$repo with git ls-remote, so its build provenance cannot be bound to it. Refusing to run witness-log $WL_VERSION."
+          out=$(gh attestation verify "$work/SHA256SUMS" --repo "$repo" \
+                  --signer-workflow "$repo/.github/workflows/release.yml" \
+                  --source-digest "$commit" --deny-self-hosted-runners 2>&1) \
+            || die "SHA256SUMS of witness-log $WL_VERSION has no valid build-provenance attestation from $repo's release workflow at $commit, the commit of tag $WL_VERSION: $(printf '%s' "$out" | tail -3). Refusing to run it. (With an explicit version, verify-provenance: false skips this check, only for runners that cannot reach GitHub's attestation API or Sigstore.)"
+          provenance="build provenance verified (release.yml at ${commit:0:12}, the commit of tag $WL_VERSION)"
+          provenance_out=verified
         fi
 
         expected=$(tr -d '\r' < "$work/SHA256SUMS" | awk -v f="$WL_ASSET" '$2 == f || $2 == ("*" f) { print $1 }')
@@ -327,7 +369,10 @@ runs:
 
         echo "$got ($WL_TARGET) from $from; SHA-256 $expected matches SHA256SUMS; $provenance"
         to_native "$bindir" >> "$GITHUB_PATH"
-        echo "bin=$(to_native "$bin")" >> "$GITHUB_OUTPUT"
+        {
+          echo "bin=$(to_native "$bin")"
+          echo "provenance=$provenance_out"
+        } >> "$GITHUB_OUTPUT"
 
     - name: witness-log verify
       id: verify
@@ -354,8 +399,13 @@ runs:
         lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
         oneline() { printf '%s' "$1" | tr '\r\n\t' '   '; }
         cmd_escape() { oneline "$1" | sed 's/%/%25/g'; }
-        md() { oneline "$1" | sed -e 's/|/\\|/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+        # Text that can come from the dossier reaches the summary only through
+        # md (Markdown punctuation backslash-escaped, so no table break, link,
+        # image, code span or emphasis; < > & as entities, so no HTML) or
+        # mdcode (one code span).
+        md() { oneline "$1" | sed -e 's/[][\\`*_{}()#+!|~-]/\\&/g' -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
         mdcode() { printf '`%s`' "$(oneline "$1" | tr '`' "'" | sed 's/|/\\|/g')"; }
+        html() { oneline "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }   # inside an HTML block, where Markdown escapes show literally
         short() { if [ "${#1}" -gt 20 ]; then printf '%s...%s' "${1:0:8}" "${1:${#1}-8}"; else printf '%s' "$1"; fi; }
         said() { case "$1" in true) printf '%s' "$2" ;; false) printf '%s' "$3" ;; *) printf 'not reported' ;; esac; }
 
@@ -626,10 +676,10 @@ runs:
 
           if [ "$readable" = true ]; then
             if [ "$r_identity_pinned" = true ]; then
-              id_row=$(said "$r_identity_bound" "signed by the identity you pinned, \`$(short "$identity")\`" \
-                "**failed**: not signed by the identity you pinned, \`$(short "$identity")\`")
+              id_row=$(said "$r_identity_bound" "signed by the identity you pinned, $(mdcode "$(short "$identity")")" \
+                "**failed**: not signed by the identity you pinned, $(mdcode "$(short "$identity")")")
             else
-              id_row=$(said "$r_identity_bound" "not pinned (no \`identity\` input): consistent with the dossier's own claim, \`$(short "$r_identity_pubkey")\`, which says nothing about whose log it is" \
+              id_row=$(said "$r_identity_bound" "not pinned (no \`identity\` input): consistent with the dossier's own claim, $(mdcode "$(short "$r_identity_pubkey")"), which says nothing about whose log it is" \
                 "**failed**: the dossier's claimed identity does not match its signing key")
             fi
             if [ "$r_has_quorum" = true ]; then
@@ -685,7 +735,7 @@ runs:
             if [ -n "$topic" ]; then
               explain=$("$bin" explain "$topic" 2>/dev/null | tr -d '\r' | sed '/./,$!d') || explain=""
               if [ -n "$explain" ]; then
-                echo "<details><summary>What $(md "$verdict") means: <code>witness-log explain $topic</code></summary>"
+                echo "<details><summary>What $(html "$verdict") means: <code>witness-log explain $topic</code></summary>"
                 echo
                 echo '````text'
                 printf '%s\n' "$explain"

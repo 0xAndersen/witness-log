@@ -1,7 +1,8 @@
 # Build context for Dockerfile.release (context: deploy/witness). It needs
 # only the binaries under bin/ and the entrypoint; nothing else in this
-# directory (an operator's witness state, keys or .env files kept here)
-# should reach the build, even its first stage.
+# directory (an operator's witness state, keys or .env files kept here, at
+# any depth) should reach the build, even its first stage. `*` matches
+# every top-level name, so state directories are excluded whole.
 *
 !bin/
 !docker-entrypoint.sh

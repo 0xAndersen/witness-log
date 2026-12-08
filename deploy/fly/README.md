@@ -58,14 +58,16 @@ extra: `fly machine destroy <id>` and `fly volumes destroy <id>`.
 
 ## Register
 
-The registry file is the `directory_entry` that `GET /` serves:
+The registry file is the `directory_entry` that `GET /` serves, named
+after its key name with `/` (and any character other than letters,
+digits, `.`, `_`, `-`) turned into `-`:
 
 ```sh
-curl -fsS https://yourorg-witness.fly.dev/ | jq .directory_entry > registry/witnesses/yourorg-w1.json
+curl -fsS https://yourorg-witness.fly.dev/ | jq .directory_entry > registry/witnesses/yourorg-witness.fly.dev-w1.json
 python3 registry/validate.py        # checks the file and that your URL serves the same key and org
 ```
 
-Open a pull request with that file, or open an issue with your URL and a
+Open a pull request from your fork with that file, or open an issue with your URL and a
 maintainer runs the `register-witness` workflow. Details:
 [Operator onboarding](../../docs/wiki/Operator-Onboarding.md#register).
 

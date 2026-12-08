@@ -30,23 +30,38 @@ RestartSec=2
 KillSignal=SIGTERM
 TimeoutStopSec=10
 
-# Hardening. The state directory is the only writable path.
+# Hardening. The state directory is the only writable path, and only the
+# service user can enter it. The binary needs no capabilities, no
+# privileged or resource-control system calls, and no W^X exemption
+# (rustls on ring does not generate code at run time).
 StateDirectory=witness-log
+StateDirectoryMode=0700
 ReadWritePaths=/var/lib/witness-log
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true
 NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
 ProtectKernelTunables=true
 ProtectKernelModules=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
-RestrictAddressFamilies=AF_INET AF_INET6
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
 UMask=0077
 LimitNOFILE=4096
 

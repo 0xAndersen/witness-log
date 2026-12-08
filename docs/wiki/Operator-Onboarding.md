@@ -15,20 +15,23 @@ for other organisations.
 
 ### Render
 
-A Render service builds the repository and branch it is linked to, so
-first decide what code your witness runs:
+A Render service builds the repository and branch it is linked to, and
+rebuilds from it whenever you deploy again, so your witness runs whatever
+that branch holds at that moment. Deploy from **your fork, pinned to a
+release**, never from this repository's `main`:
 
-- **From your fork (recommended).** Fork this repository, make a branch
-  in your fork at the release you want to run (the newest release that
-  has `render.yaml`; `main` until one does), and open
-  `https://render.com/deploy?repo=https://github.com/<you>/witness-log/tree/<branch>`
-  (the form Render documents for deploying a branch). Render then only
-  ever builds what you put on that branch.
-- **From this repository.** The button builds this repository's `main`
-  as it is when you click, and again whenever you later choose Manual
-  Deploy > Deploy latest commit:
+1. Fork this repository.
+2. In your fork, make a branch at the release you want to run (the newest
+   release tag), e.g. `git switch -c witness v0.7.2 && git push -u origin
+   witness`, and move it only when you decide to upgrade to a newer tag.
+3. Open
+   `https://render.com/deploy?repo=https://github.com/<you>/witness-log/tree/<branch>`
+   (the form Render documents for deploying a branch). Render then only
+   ever builds what you put on that branch.
 
-  [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/0xAndersen/witness-log)
+There is deliberately no one-click button for this repository itself: it
+would build `main` as it is when you click, and again on every later
+manual deploy.
 
 Then:
 
@@ -88,16 +91,21 @@ then start the new one), in the README.
 ### Your registry entry, in one command
 
 The registry file is exactly the `directory_entry` your witness serves at
-`GET /`. In a clone of this repository:
+`GET /`, named after the witness's key name with every character other
+than letters, digits, `.`, `_` and `-` turned into `-` (`witness.example.org/w1`
+→ `registry/witnesses/witness.example.org-w1.json`, the name the
+`register-witness` workflow writes too). In a clone of your fork of this
+repository:
 
 ```sh
-curl -fsS https://<your witness>/ | jq .directory_entry > registry/witnesses/<your-org>-w1.json
-python3 registry/validate.py
+curl -fsS https://<your witness>/ | jq .directory_entry > entry.json
+f=registry/witnesses/$(jq -r '.name | gsub("[^A-Za-z0-9._-]"; "-") | gsub("-+"; "-") | ltrimstr("-") | rtrimstr("-")' entry.json).json
+mv entry.json "$f" && python3 registry/validate.py    # checks the file and that your URL serves the same key and org
 ```
 
 (`witness-log witness info https://<your witness> | jq .directory_entry`
-prints the same.) Open a pull request with the file, or open an issue
-with your URL; see [Register](#register).
+prints the same entry.) Open a pull request with the file, or open an
+issue with your URL; see [Register](#register).
 
 ### Cost of the one-click paths
 
@@ -197,26 +205,51 @@ curl -s http://<public-ip>/health        # ok
 curl -s http://<public-ip>/ | jq .directory_entry
 ```
 
-It installs the checksum-verified release binary, a dedicated user, one
-witness under a hardened systemd unit, Caddy (http at once, TLS on
-`<public-ip>.sslip.io` with no DNS needed) and the host firewall rules.
+Its pins are checked against the published releases by CI on every
+change (`deploy-configs.yml`). It installs the pinned release binary (`WL_VERSION`, whose
+`SHA256SUMS` must hash to `WL_SUMS_SHA256`), a dedicated user, one
+witness under a hardened systemd unit (checked against `UNIT_SHA256`),
+Caddy (its checksum file pinned by `CADDY_SUMS_SHA256`; http at once, TLS
+on `<public-ip>.sslip.io` with no DNS needed) and the host firewall rules.
 Releases from v0.3.6 include an aarch64 Linux binary, so ARM VMs
-(Oracle Ampere A1) download it like x86_64; only a release without a
-binary for the CPU would fall back to compiling from crates.io, which adds
-several minutes.
+(Oracle Ampere A1) download it like x86_64. A failed download or check
+stops the bootstrap with `ERROR:` in `/var/log/witness-log-bootstrap.log`;
+nothing is compiled or fetched from elsewhere instead.
 
 ### 2. Docker, one line
 
 ```sh
-docker run -d --name witness-log --restart unless-stopped -p 7380:7380 \
-  -v witness-log:/state -e WITNESS_ORG="Your Org" ghcr.io/0xandersen/witness-log:latest
+docker run -d --name witness-log --restart unless-stopped -p 127.0.0.1:7380:7380 \
+  -v witness-log:/state -e WITNESS_ORG="Your Org" -e WITNESS_URL=https://witness.example.org \
+  -e WITNESS_BEHIND_PROXY=1 ghcr.io/0xandersen/witness-log:0.7.2
 docker logs witness-log                  # the directory entry
 curl -s http://127.0.0.1:7380/health     # ok
 ```
 
-Optional: `-e WITNESS_URL=https://witness.example.org` (the key name then
-becomes `witness.example.org/w1`), `-e WITNESS_COMPUTE=hetzner`, and
-`-e WITNESS_BEHIND_PROXY=1` if a TLS proxy or tunnel sits in front.
+The port is published on 127.0.0.1 only: a registry entry needs an
+`https://` URL, so the witness is reached through a TLS proxy on this
+machine that answers for `WITNESS_URL` (the key name becomes
+`witness.example.org/w1`) and forwards to `127.0.0.1:7380`; Caddy does it
+in four lines ([`AGENT_OPERATOR.md` §4](https://github.com/0xAndersen/witness-log/blob/main/deploy/witness/AGENT_OPERATOR.md#4-put-tls-in-front)).
+`WITNESS_BEHIND_PROXY=1` raises the per-address limits, since every
+request then comes from the proxy. A tunnel works the same way (below).
+
+Run a version tag, not `:latest`, and upgrade on purpose. Release images
+from 0.7.2 on carry a build-provenance attestation from the project's
+`docker.yml` workflow; check it before the first run (needs the
+[GitHub CLI](https://cli.github.com/), signed in):
+
+```sh
+gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.2 --repo 0xAndersen/witness-log \
+  --signer-workflow 0xAndersen/witness-log/.github/workflows/docker.yml --deny-self-hosted-runners
+```
+
+To pin exactly what you verified, run the image by digest:
+`ghcr.io/0xandersen/witness-log:0.7.2@sha256:<digest>` (the digest is in
+`docker buildx imagetools inspect ghcr.io/0xandersen/witness-log:0.7.2`
+and in the attestation's output).
+
+Optional: `-e WITNESS_COMPUTE=hetzner`. The image is
 linux/amd64 and linux/arm64. The named volume `witness-log` is the whole
 witness: snapshot it as one unit. After the first start, add
 `-e WITNESS_PUBKEY=<pubkey_hex from GET />` when you recreate the
@@ -229,20 +262,54 @@ that name instead:
 
 ### 3. Binary and systemd
 
+The first block stops at the first failed check (it runs in a subshell
+with `set -euo pipefail`) and prints `verified and installed` only when
+the release's build provenance (required; needs `git` and the
+[GitHub CLI](https://cli.github.com/), signed in) and the archive's
+checksum both passed.
+
 ```sh
 VER=v0.7.2
-curl -fsSLO https://github.com/0xAndersen/witness-log/releases/download/$VER/witness-log-$VER-x86_64-unknown-linux-gnu.tar.gz
-curl -fsSLO https://github.com/0xAndersen/witness-log/releases/download/$VER/SHA256SUMS
-sha256sum --ignore-missing -c SHA256SUMS
-tar xzf witness-log-$VER-x86_64-unknown-linux-gnu.tar.gz && sudo install -m 0755 witness-log /usr/local/bin/
-# ARM or anything else: cargo install --locked witness-log-cli
+ARCH=$(uname -m)                         # x86_64 or aarch64
+(
+  set -euo pipefail
+  REPO=0xAndersen/witness-log
+  ASSET=witness-log-$VER-$ARCH-unknown-linux-gnu.tar.gz
+  curl -fsSLO "https://github.com/$REPO/releases/download/$VER/$ASSET"
+  curl -fsSLO "https://github.com/$REPO/releases/download/$VER/SHA256SUMS"
+  COMMIT=$(git ls-remote "https://github.com/$REPO" "refs/tags/$VER^{}" | cut -f1)
+  [ -n "$COMMIT" ] || COMMIT=$(git ls-remote "https://github.com/$REPO" "refs/tags/$VER" | cut -f1)
+  gh attestation verify SHA256SUMS --repo "$REPO" \
+    --signer-workflow "$REPO/.github/workflows/release.yml" \
+    --source-digest "$COMMIT" --deny-self-hosted-runners
+  sha256sum --ignore-missing -c SHA256SUMS   # SHA256SUMS lists every asset; check the one downloaded
+  tar xzf "$ASSET" ./witness-log && sudo install -m 0755 witness-log /usr/local/bin/
+) && echo "witness-log $VER verified and installed"
+# Or build it: cargo install --locked witness-log-cli
+```
+
+No GitHub login: from v0.7.2 each release also has
+`witness-log-<tag>.sigstore.json`, and `python3 -m sigstore verify github`
+(pip package `sigstore`) or `cosign verify-blob-attestation` checks it
+against the public Sigstore instance instead of the `gh` line; the exact
+commands are in
+[SECURITY.md](https://github.com/0xAndersen/witness-log/blob/main/SECURITY.md#verifying-a-release)
+and [`AGENT_OPERATOR.md` §1](https://github.com/0xAndersen/witness-log/blob/main/deploy/witness/AGENT_OPERATOR.md#1-install).
+
+Then the user, the witness and the unit, whose SHA-256 must match (the
+same pin `cloud-init.yaml` uses):
+
+```sh
 sudo useradd --system --home /var/lib/witness-log --shell /usr/sbin/nologin witness-log
 sudo install -d -o witness-log -g witness-log -m 0700 /var/lib/witness-log
 sudo -u witness-log witness-log witness init /var/lib/witness-log/w1 \
     --name witness.example.org/w1 --org "Your Org" --url https://witness.example.org --compute hetzner
-sudo curl -fsSL -o /etc/systemd/system/witness-log-witness.service \
-    https://raw.githubusercontent.com/0xAndersen/witness-log/$VER/deploy/witness/witness-log-witness.service
-sudo systemctl daemon-reload && sudo systemctl enable --now witness-log-witness
+UNIT_SHA256=76fb303c1656ccdd11254cfdfdedcf94037c633f1ce6014ea707060284f95073
+curl -fsSL -o witness-log-witness.service \
+    "https://raw.githubusercontent.com/0xAndersen/witness-log/$VER/deploy/witness/witness-log-witness.service" \
+  && echo "$UNIT_SHA256  witness-log-witness.service" | sha256sum -c - \
+  && sudo install -m 0644 witness-log-witness.service /etc/systemd/system/ \
+  && sudo systemctl daemon-reload && sudo systemctl enable --now witness-log-witness
 curl -s http://127.0.0.1:7380/health     # ok
 ```
 
@@ -258,7 +325,7 @@ so you need no public IP or port forward:
 ```sh
 docker run -d --name witness-log --restart unless-stopped -p 127.0.0.1:7380:7380 \
   -v witness-log:/state -e WITNESS_ORG="Your Org" -e WITNESS_URL=https://witness.example.org \
-  -e WITNESS_BEHIND_PROXY=1 ghcr.io/0xandersen/witness-log:latest
+  -e WITNESS_BEHIND_PROXY=1 ghcr.io/0xandersen/witness-log:0.7.2   # a version tag; verify it as in path 2
 cloudflared tunnel login
 cloudflared tunnel create witness
 cloudflared tunnel route dns witness witness.example.org
@@ -278,7 +345,7 @@ below.
 
 | provider | what you get | verdict |
 |---|---|---|
-| Oracle Cloud Always Free | 2 AMD micro VMs (1/8 OCPU, 1 GB) or Ampere A1 up to 2 OCPU / 12 GB; 200 GB block storage; 10 TB egress/month [1] | **Best free option.** Caveat: Oracle may reclaim Always Free instances that stay under 20% CPU (p95), network and (A1) memory over 7 days [1], which a witness does. Keep the state on a block volume you snapshot, and expect to recreate the VM. ARM needs the crates.io build or the Docker image for v0.3.5. |
+| Oracle Cloud Always Free | 2 AMD micro VMs (1/8 OCPU, 1 GB) or Ampere A1 up to 2 OCPU / 12 GB; 200 GB block storage; 10 TB egress/month [1] | **Best free option.** Caveat: Oracle may reclaim Always Free instances that stay under 20% CPU (p95), network and (A1) memory over 7 days [1], which a witness does. Keep the state on a block volume you snapshot, and expect to recreate the VM. Release binaries and the Docker image include arm64 (aarch64) for Ampere A1. |
 | Google Cloud e2-micro | 1 e2-micro per month in us-west1, us-central1 or us-east1; 30 GB-months standard persistent disk; 1 GB egress/month from North America [2] | **Good.** Persistent disk, always on. Stay in those three regions and on a standard disk; check whether your bill shows an external IPv4 charge. |
 | AWS | New accounts: USD 100 credit (up to 100 more for activities); the Free account plan ends after six months or when credits run out [3] | **Temporary.** Fine for a trial; budget for it or move before the plan ends. |
 | Hetzner Cloud | CX23 (2 vCPU, 4 GB) EUR 5.49/month + EUR 0.50 IPv4 in DE/FI since the 15 June 2026 repricing; CAX11 (arm64) EUR 5.99 + 0.50 [4][5] | **Cheapest reliable paid option** we found; persistent disk, no idle reclamation. The cost-optimized line showed "currently unavailable" when checked [6]. |
@@ -293,14 +360,21 @@ reply), CI runners (jobs end), anything without a persistent volume.
 
 ## Register
 
-Once `GET /` answers from the internet:
+Register as soon as `GET /` answers over `https://` from the internet;
+there is no waiting period before registering. The seven days of uptime
+in [GOVERNANCE.md](https://github.com/0xAndersen/witness-log/blob/main/GOVERNANCE.md#founding-operators)
+count **after** registration, on the status page, and decide when an
+organisation is listed as a founding operator.
 
-- **Pull request:** add the `directory_entry` from `GET /` as
-  `registry/witnesses/<org>-<name>.json`
-  (`curl -fsS https://<your witness>/ | jq .directory_entry > registry/witnesses/<org>-<name>.json`; exact steps:
-  [`AGENT_OPERATOR.md` §6](https://github.com/0xAndersen/witness-log/blob/main/deploy/witness/AGENT_OPERATOR.md)).
-  CI runs `registry/validate.py`, which checks the shape and that your URL
-  serves the same key.
+- **Pull request** from your fork: add the `directory_entry` from `GET /`
+  as `registry/witnesses/<key name, / and other characters turned into ->.json`
+  ([the command above](#your-registry-entry-in-one-command); exact steps:
+  [`AGENT_OPERATOR.md` §6](https://github.com/0xAndersen/witness-log/blob/main/deploy/witness/AGENT_OPERATOR.md#6-register)).
+  CI runs `registry/validate.py --offline`, which checks only the file;
+  it does not contact your witness. The maintainer runs the live check
+  (your URL serves the same key and `operator_org`) before merging. Run
+  `python3 registry/validate.py` yourself first: without `--offline` it
+  does that check too.
 - **Or ask:** open an issue with your witness URL and the maintainers run
   the `register-witness` workflow, which fetches the entry from your URL,
   validates it and commits it.
@@ -313,7 +387,7 @@ Once `GET /` answers from the internet:
 - **A place in the Founding operators list** in
   [`GOVERNANCE.md`](https://github.com/0xAndersen/witness-log/blob/main/GOVERNANCE.md#founding-operators),
   in registration order.
-- **A line on the status page**, probed every hour, with uptime over
+- **A line on the status page**, probed every six hours, with uptime over
   24 hours and 7 days and the counters your witness publishes:
   [STATUS.md](https://github.com/0xAndersen/witness-log/blob/status/STATUS.md)
   ([JSON](https://raw.githubusercontent.com/0xAndersen/witness-log/status/status.json)).

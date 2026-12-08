@@ -14,7 +14,7 @@ witness answered /health with `ok` AND served the public key its registry
 entry names. Nothing here is estimated: every number is a count over
 history.jsonl, which is published next to the page.
 
-Stdlib only. The `status` workflow runs this once an hour and
+Stdlib only. The `status` workflow runs this every six hours and
 force-pushes the three files to the orphan branch `status`:
 
   https://github.com/0xAndersen/witness-log/blob/status/STATUS.md
@@ -150,7 +150,7 @@ def md_cell(v) -> str:
 
 def hkey(entry: dict) -> str:
     """History key: the first 64 bits of the public key keeps history.jsonl
-    small (7 days x 168 hourly probes x N witnesses) and is unambiguous in a registry
+    small (7 days x 28 six-hourly probes x N witnesses) and is unambiguous in a registry
     validate.py keeps free of duplicate keys."""
     return str(entry["pubkey"]).lower()[:16]
 
@@ -264,7 +264,7 @@ def render_md(s: dict) -> str:
     L.append(f"- distinct independent `operator_org` values: **{sm['independent_orgs_registered']}** registered, "
              f"**{sm['independent_orgs_up']}** up now (WITNESSED needs 2 in the verifier's directory)")
     L.append(f"- project-operated witnesses: {sm['project_operated_registered']} (they count as one bucket, however many)")
-    L.append(f"- uptime = share of probes (every ~10 min, last {s['history_window_days']:g} days kept) where `/health` said `ok` "
+    L.append(f"- uptime = share of probes (every ~6 h, last {s['history_window_days']:g} days kept) where `/health` said `ok` "
              "and `GET /` served the registered key; sample count in brackets")
     L.append("")
     L.append("| operator_org | name | url | state | uptime 24h | uptime 7d | logs | cosigned since start | software | last seen |")

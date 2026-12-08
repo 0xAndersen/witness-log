@@ -17,7 +17,7 @@ found.
 ```
 
 The action ships with the repository from v0.6.0 and runs any CLI release
-from v0.5.0 on. It is the [CLI](CLI-Reference#verify) underneath: the same
+from v0.6.1 on, the first whose assets carry build provenance. It is the [CLI](CLI-Reference#verify) underneath: the same
 verdicts, the same exit codes, nothing sent anywhere.
 
 `identity` and `directory` are what make the verdict mean something, so
@@ -43,9 +43,9 @@ agent's operator prove only that the operator agrees with itself.
 | `subject-org` | | `--subject-org` | the organisation that operates the log; its own witnesses never count as independent operators. Needs witness-log 0.6.0 or later (the step fails with that message on an older `version`) |
 | `allow-sub-majority` | `false` | `--allow-sub-majority` | `true` accepts WITNESSED from fewer than a strict majority of the directory as exit 0 |
 | `fail-on` | `not-witnessed` | | which outcomes fail the step (below) |
-| `version` | | | the CLI release: `v0.5.0` or later, or `latest`. Empty: the action's own tag when it is a version, otherwise the latest release (below) |
+| `version` | | | the CLI release: `v0.6.1` or later, or `latest`. Empty: the action's own tag when it is a version, otherwise the latest release (below) |
 | `token` | `github.token` | | read access to this repository's releases, used only to resolve `latest`, download the CLI and check its build provenance |
-| `verify-provenance` | `true` | | from v0.6.1, check the release's build-provenance attestation before trusting `SHA256SUMS` (below); `false` for runners that cannot reach GitHub's attestation API or Sigstore |
+| `verify-provenance` | `true` | | check the release's build-provenance attestation, bound to the commit of the release tag, before trusting `SHA256SUMS` (below). Required: without the `gh` CLI, a token or `git` the step fails. `false` is the explicit opt-out for runners that cannot reach GitHub's attestation API or Sigstore; it is accepted only with a version you named (`version`, or a version tag in `uses:`), never for one resolved as latest, and the step warns that only the SHA-256 check ran |
 
 Empty inputs are left out of the command line, so the CLI's defaults apply.
 
@@ -61,7 +61,8 @@ Empty inputs are left out of the command line, so the CLI's defaults apply.
 | `split-view-unsafe` | `true` when the result is WITNESSED but the cosigners are not a strict majority of the directory |
 | `valid-receipts` | valid witness receipts from your directory (`0` without a directory) |
 | `independent-operators` | distinct independent operators among them (WITNESSED needs 2) |
-| `version` | the CLI release that ran, e.g. `v0.5.0` |
+| `version` | the CLI release that ran, e.g. `v0.7.2` |
+| `provenance` | `verified` when the build-provenance check passed, `skipped` when `verify-provenance` was `false` |
 
 `verdict` is WITNESSED for both exit 0 and exit 11, as in the CLI; read
 `exit-code` or `split-view-unsafe` to tell them apart. The report's fields
@@ -121,9 +122,12 @@ at a version tag (`uses: 0xAndersen/witness-log@v0.7.2`), the CLI of that
 release runs, so pinning the action pins the verifier. With a branch, a
 commit SHA, or a local `uses: ./`, the latest release is resolved through
 the GitHub API. **If you pin the action to a commit SHA, set `version` as
-well**, or the verifier floats to the latest release. Releases before
-v0.5.0 are refused: their exit codes differ (a failed check exited 30, and
-a sub-majority WITNESSED exited 0).
+well**, or the verifier floats to the latest release. A release found
+that way was chosen by whoever can mark a release as latest, so it must
+be v0.6.1 or later and must pass the provenance check, which cannot be
+turned off for it. Releases before v0.6.1 are refused whether named or
+resolved: they carry no build provenance (and before v0.5.0 the exit
+codes differed too).
 
 **Platform.**
 
@@ -148,18 +152,31 @@ downloaded one; one that does not match is discarded with a warning and
 downloaded again. The unpacked binary must report the expected version,
 and its directory is added to `PATH` for later steps. `SHA256SUMS` lives in
 the same release as the archive: on its own the check catches a corrupted
-download, a tampered cache or mirror, not a compromised release. From
-v0.6.1 every release asset carries a build-provenance attestation, and the
+download, a tampered cache or mirror, not a compromised release. Every
+release asset from v0.6.1 carries a build-provenance attestation, and the
 action first checks with `gh attestation verify` that `SHA256SUMS` was
-built by this repository's `release.yml` (signed through Sigstore), so an
-asset uploaded by hand is refused. Without the `gh` CLI or a token that
-check is skipped with a notice; `verify-provenance: false` skips it on
-purpose. You can run the same check yourself:
-`gh attestation verify witness-log-v0.7.2-x86_64-unknown-linux-gnu.tar.gz --repo 0xAndersen/witness-log`.
+built by this repository's `release.yml` on a GitHub-hosted runner
+(signed through Sigstore) **from the commit the release tag points to**
+(`--source-digest`; the action reads that commit with `git ls-remote`,
+not from the releases API). An asset uploaded by hand, or one built
+from another commit, is refused. Without the `gh` CLI, a token or `git`
+the step fails; `verify-provenance: false` with an explicit `version`
+skips the check on purpose, with a warning. You can run the same check
+yourself:
+
+```sh
+VER=v0.7.2
+COMMIT=$(git ls-remote https://github.com/0xAndersen/witness-log "refs/tags/$VER^{}" | cut -f1)
+[ -n "$COMMIT" ] || COMMIT=$(git ls-remote https://github.com/0xAndersen/witness-log "refs/tags/$VER" | cut -f1)
+gh attestation verify SHA256SUMS --repo 0xAndersen/witness-log \
+  --signer-workflow 0xAndersen/witness-log/.github/workflows/release.yml \
+  --source-digest "$COMMIT" --deny-self-hosted-runners
+```
 
 **Downloads** go through `gh release download` with `token` (preinstalled
 on GitHub-hosted runners) and fall back to the public release URL. A
-self-hosted runner needs `bash`, `tar`, `curl` or `gh`, one of
+self-hosted runner needs `bash`, `tar`, `gh` and `git` (for the
+provenance check), `curl` or `gh` for downloads, one of
 `sha256sum`, `shasum` or `openssl`, and `jq` or Python 3 to read the
 report; GitHub-hosted runners have all of them. Using the action several
 times in one job downloads the CLI once.
