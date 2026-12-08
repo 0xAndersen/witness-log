@@ -19,13 +19,19 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   register:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write # the commit step pushes the entry to main
     steps:
+      # No credentials in .git/config: the token reaches git only in the
+      # push below, after the remote witness's answer has been validated.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: fetch the directory entry
         shell: bash
         env:
@@ -51,13 +57,22 @@ jobs:
         run: python3 registry/validate.py --require-live
       - name: commit
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "0xAndersen"
-          git config user.email "321999970+0xAndersen@users.noreply.github.com"
+          set -euo pipefail
+          # The workflow's bot is the author, never a person's account.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "registry/witnesses/$SLUG.json"
           if git diff --cached --quiet; then echo "no change"; exit 0; fi
           git commit -m "registry: witness $SLUG ($(jq -r .operator_org "registry/witnesses/$SLUG.json"))"
-          git push
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          # The header reaches git through its environment: not in argv,
+          # not in any config file.
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git push origin "HEAD:$GITHUB_REF"
       - name: summary
         shell: bash
         run: |

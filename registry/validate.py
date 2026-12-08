@@ -12,9 +12,12 @@ Live checks (unless --offline): GET <url>/ is what `witness-log witness
 serve` answers with its public key and directory entry. The served
 `pubkey_hex` must equal the entry's `pubkey`, and the served
 `directory_entry.operator_org` must equal the entry's `operator_org`
-byte for byte. Organisation names are case-sensitive: "Example Org" and
-"example org" are two different labels to the verifier, so the registry
-refuses an entry whose label differs from what the witness itself says.
+byte for byte. That is a registration rule, not how the verifier scores:
+`witness-log verify` folds case and collapses whitespace before counting
+operators (witness-log-network's normalize_label), so "Example Org" and
+"example org" count as one operator there. The registry still refuses a
+label that differs in any way from what the witness itself says, so the
+file, the witness and what the operator typed are one string.
 
 A URL that cannot be reached is reported as a note, not an error, because
 CI runs from places a witness may legitimately block; --require-live turns

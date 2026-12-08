@@ -68,15 +68,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The .node binaries this job builds on a node-v* tag are what gets
+      # published, so a tag build restores no cache (a cache written by any
+      # branch's run could otherwise feed it) and runs no install scripts.
+      # zizmor flags the cache because this workflow also runs on tags; the
+      # if below skips it there.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # zizmor: ignore[cache-poisoning] v2
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           workspaces: clients/node
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "22"
+          package-manager-cache: false
       - name: npm ci (workspace)
         working-directory: clients
-        run: npm ci
+        run: npm ci --ignore-scripts
       - name: Build @witness-log/client (pure-TypeScript verifier)
         working-directory: clients/typescript
         run: npm run build
@@ -142,6 +149,7 @@ jobs:
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
       - name: npm >= 11.5.1 (trusted publishing)
         run: npm install -g npm@^11.5.1
       - name: Tag must match package.json version
@@ -202,6 +210,7 @@ jobs:
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
       - run: npm install -g npm@^11.5.1
       - name: Tag must match package.json version
         working-directory: clients/ai-sdk
@@ -243,6 +252,7 @@ jobs:
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
       - run: npm install -g npm@^11.5.1
       - name: Tag must match package.json version
         working-directory: clients/create-witness-log

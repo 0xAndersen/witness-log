@@ -291,6 +291,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2 # the merge commit and its base: what this pull request changes
+      # The checks below run the pull request's own copy of the registry
+      # tooling. A change to that tooling and a change to the entries it
+      # checks therefore never arrive together: the tooling lands first,
+      # reviewed on its own, and entries are checked by tooling from main.
+      - name: registry tooling and registry entries are not changed together
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          tooling=$(grep -E '^registry/([^/]+\.py|tests/)' <<< "$changed" || true)
+          entries=$(grep -E '^registry/witnesses/' <<< "$changed" || true)
+          if [ -n "$tooling" ] && [ -n "$entries" ]; then
+            echo "::error::this pull request changes the registry tooling (${tooling//$'\n'/, }) and registry entries (${entries//$'\n'/, }). Split it: tooling first, entries in a separate pull request."
+            exit 1
+          fi
+          echo "tooling changed: ${tooling:-none}; entries changed: ${entries:-none}"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"

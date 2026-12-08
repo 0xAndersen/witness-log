@@ -1,6 +1,6 @@
 name: status
 
-# Once an hour: probe every witness in registry/witnesses/ and publish
+# Every six hours: probe every witness in registry/witnesses/ and publish
 # STATUS.md, status.json and history.jsonl to the orphan branch `status`.
 # The branch is rewritten as a single commit on every run (force push), so
 # it never grows beyond one copy of three small files; history.jsonl keeps
@@ -9,20 +9,26 @@ name: status
 #   https://github.com/0xAndersen/witness-log/blob/status/STATUS.md
 #   https://raw.githubusercontent.com/0xAndersen/witness-log/status/status.json
 #
+# The probe runs with a read-only token: it talks to the registered
+# witnesses, whose answers are untrusted. Only the publish job can write,
+# runs none of that code, and commits as github-actions[bot], never as a
+# person's account.
+#
 # GitHub may delay or skip scheduled runs under load, and disables
 # schedules in a public repository after 60 days without activity; the
 # sample counts in STATUS.md make any gap visible.
 
 on:
   schedule:
-    # Hourly, not more often: GitHub's Actions terms bar load that is
-    # disproportionate to the benefit. While the registry is empty the
-    # job checks that and stops, with no probe and no push.
-    - cron: "23 * * * *"
+    # Four times a day at an off-minute, not more often: GitHub's Actions
+    # terms bar load that is disproportionate to the benefit. While the
+    # registry is empty the job checks that and stops, with no probe and
+    # no push.
+    - cron: "47 1,7,13,19 * * *"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: status
@@ -32,6 +38,10 @@ jobs:
   probe:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    permissions:
+      contents: read
+    outputs:
+      count: ${{ steps.registry.outputs.count }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -60,17 +70,41 @@ jobs:
       - name: probe
         if: steps.registry.outputs.count != '0'
         run: python3 src/registry/status.py --registry-dir src/registry/witnesses --out-dir out --timeout 8 --keep-days 7
-      - name: publish to the status branch
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.registry.outputs.count != '0'
+        with:
+          name: status
+          path: |
+            out/STATUS.md
+            out/status.json
+            out/history.jsonl
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: probe
+    if: needs.probe.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: status
+          path: out
+      - name: publish to the status branch
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cd out
+          for f in STATUS.md status.json history.jsonl; do test -f "$f"; done
           git init -q -b status
-          git config user.name "0xAndersen"
-          git config user.email "321999970+0xAndersen@users.noreply.github.com"
+          # The workflow's bot is the author, never a person's account.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add STATUS.md status.json history.jsonl
           git commit -q -m "status $(date -u +%Y-%m-%dT%H:%MZ)"
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
@@ -81,5 +115,4 @@ jobs:
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
             git push -q --force "https://github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/status
       - name: summary
-        if: steps.registry.outputs.count != '0'
         run: cat out/STATUS.md >> "$GITHUB_STEP_SUMMARY"

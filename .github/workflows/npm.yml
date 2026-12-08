@@ -53,6 +53,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: ${{ matrix.node }}
+          package-manager-cache: false
       - name: Build the CLI
         run: cargo build --release -p witness-log-cli
       - name: Build and install the Python package with the MCP server
@@ -67,7 +68,7 @@ jobs:
           WITNESS_LOG_BIN: ${{ github.workspace }}/target/release/witness-log
           WITNESS_LOG_PYTHON: python
         run: |
-          npm ci          # the lockfile is the clients/ workspace's
+          npm ci --ignore-scripts   # the lockfile is the clients/ workspace's; no dependency needs install scripts
           npm test
 
   publish:
@@ -87,6 +88,7 @@ jobs:
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
       - name: npm >= 11.5.1 (trusted publishing)
         run: npm install -g npm@^11.5.1
       - name: Tag must match package.json version
