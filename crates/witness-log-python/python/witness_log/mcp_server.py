@@ -80,6 +80,7 @@ from typing import Any, Callable, Dict, Literal, Optional, Union
 
 import witness_log as wl
 
+from ._fs import write_private
 from .witnessing import ALLOW_PRIVATE_ENV, load_state, submit_round, witness_address_guard
 
 try:  # official SDK 2.x
@@ -320,9 +321,7 @@ def _write_export(path: Path, doc: Dict[str, Any]) -> Dict[str, Any]:
     ``{"path", "sha256", "bytes"}`` so the caller can hand the file to a
     verifier and check it arrived intact."""
     data = json.dumps(doc, separators=(",", ":"), sort_keys=True).encode()
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    write_private(path, data)
     return {"path": str(path), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
@@ -1010,10 +1009,7 @@ async def submit_to_witnesses(
     _last_source[session_id] = source
     if r.cosignatures > 0:
         try:
-            wp = _witnessed_path(session_id)
-            tmp = wp.with_suffix(".tmp")
-            tmp.write_text(json.dumps(doc))
-            os.replace(tmp, wp)
+            write_private(_witnessed_path(session_id), json.dumps(doc))
         except OSError:
             pass
     return {

@@ -31,7 +31,6 @@ import functools
 import http.client
 import ipaddress
 import json
-import os
 import queue
 import random
 import socket
@@ -44,6 +43,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import _core
+from ._fs import write_private
 
 __all__ = ["Witnesser", "WitnessStatus", "RoundResult", "submit_round", "load_state", "save_state"]
 
@@ -284,9 +284,10 @@ def load_state(path: str) -> Dict[str, Any]:
 
 
 def save_state(path: str, state: Dict[str, Any]) -> None:
-    """Atomic write (temp file, fsync, rename), mode 0600."""
-    d = os.path.dirname(os.path.abspath(path))
-    tmp = os.path.join(d, f".{os.path.basename(path)}.{os.getpid()}.{threading.get_ident()}.tmp")
+    """Atomic write (temp file, fsync, rename), mode 0600. The temporary
+    file has an unpredictable name and is created exclusively, so a
+    symlink planted next to the state file is never written through
+    (:func:`witness_log._fs.write_private`)."""
     doc: Dict[str, Any] = {
         "sizes": dict(sorted(state["sizes"].items())),
         "cosigned_size": state["cosigned_size"],
@@ -297,14 +298,7 @@ def save_state(path: str, state: Dict[str, Any]) -> None:
         # dossier with its cosignatures can be rebuilt later (``witnessed_dossier``)
         # without another round. The CLI ignores this field.
         doc["last_round"] = state["last_round"]
-    data = json.dumps(doc, indent=2).encode()
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+    write_private(path, json.dumps(doc, indent=2).encode())
 
 
 # ------------------------------------------------------------------ round

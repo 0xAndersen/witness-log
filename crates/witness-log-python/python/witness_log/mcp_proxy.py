@@ -93,6 +93,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from . import IDENTITY_SEED_ENV, canonical_json, normalize_label
 from . import open as open_journal
+from ._fs import write_private
 
 PROFILE = "mcp.tools/call v1"
 # How long `audit__export` waits for a witnessing round already in flight.
@@ -373,10 +374,7 @@ class Proxy:
                 dossier = witnessed
         data = dossier.encode()
         path = self.log.path() + ".dossier.json"
-        tmp = path + ".tmp"
-        with open(tmp, "wb") as f:  # noqa: SIM115
-            f.write(data)
-        os.replace(tmp, path)
+        write_private(path, data)
         td = None
         if self.directory is not None:
             try:

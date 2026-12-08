@@ -54,7 +54,9 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import witness_log
 
-__all__ = ["Recorder", "AgentJournals", "Sink", "handoff_state"]
+from .._fs import write_private
+
+__all__ =["Recorder", "AgentJournals", "Sink", "handoff_state"]
 
 
 class Recorder:
@@ -237,8 +239,7 @@ class AgentJournals:
                 doc = log.to_dossier_json()
                 out[name] = doc
                 if write:
-                    with open(os.path.join(self.directory, _filename(name)[:-6] + ".dossier.json"), "w", encoding="utf-8") as f:
-                        f.write(doc)
+                    write_private(os.path.join(self.directory, _filename(name)[:-6] + ".dossier.json"), doc)
         return out
 
     def witness(self, directory: Any, *, max_witnesses: int = 8, timeout: float = 10.0) -> Dict[str, Any]:
@@ -257,8 +258,7 @@ class AgentJournals:
             r = submit_round(log, directory, self.path(name) + ".witnesses.json", max_witnesses=max_witnesses, timeout=timeout)
             out[name] = r
             if r.dossier_json is not None and r.cosignatures > 0:
-                with open(os.path.join(self.directory, _filename(name)[:-6] + ".dossier.json"), "w", encoding="utf-8") as f:
-                    f.write(r.dossier_json)
+                write_private(os.path.join(self.directory, _filename(name)[:-6] + ".dossier.json"), r.dossier_json)
         return out
 
     def _one(self, agent: Optional[str]) -> str:

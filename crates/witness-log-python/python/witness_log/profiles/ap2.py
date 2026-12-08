@@ -35,6 +35,7 @@ from collections import Counter
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .. import _core
+from .._fs import write_private
 from . import _disclose, _jcs
 
 __all__ = [
@@ -511,17 +512,17 @@ def dispute_export(
             raise IndexError(f"leaf {i} is not in the dossier (tree size {len(leaves)})")
         discl.append(_disclose.disclosure(leaves[i], payloads.get(i), salts.get(i)))
 
-    os.makedirs(out_path, exist_ok=True)
+    # The bundle holds payloads and salts: the directory is created 0700
+    # and every file is written 0600, through a fresh temporary name (a
+    # symlink planted at a file's name is replaced, never written through).
+    os.makedirs(out_path, mode=0o700, exist_ok=True)
     files = {
         "dossier.json": doc_text,
         "disclosures.json": json.dumps(discl, indent=2, sort_keys=True),
         "bindings.json": json.dumps(list(bindings or []), indent=2, sort_keys=True),
     }
     for name, text in files.items():
-        with open(os.path.join(out_path, name), "w", encoding="utf-8") as f:
-            f.write(text)
+        write_private(os.path.join(out_path, name), text)
     manifest = {name: _sha256_file(os.path.join(out_path, name)) for name in sorted(files)}
-    with open(os.path.join(out_path, "MANIFEST.sha256"), "w", encoding="utf-8") as f:
-        for name, digest in manifest.items():
-            f.write(f"{digest}  {name}\n")
+    write_private(os.path.join(out_path, "MANIFEST.sha256"), "".join(f"{digest}  {name}\n" for name, digest in manifest.items()))
     return manifest

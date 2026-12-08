@@ -53,6 +53,7 @@ from typing import Any, Dict, List, Optional
 
 from . import canonical_json, normalize_label
 from . import open as open_journal
+from ._fs import write_private
 
 MAX_REQUEST_BYTES = 4_000_000
 
@@ -177,10 +178,7 @@ class Hookd:
                     dossier = witnessed
                 data = dossier.encode()
             path = self.log.path() + ".dossier.json"
-            tmp = path + ".tmp"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, path)
+            write_private(path, data)
             return {"ok": True, "path": path, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
         if op == "submit":
             if self.directory is None:

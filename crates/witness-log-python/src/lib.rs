@@ -1223,21 +1223,15 @@ impl PayloadStore {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("payloads");
-        let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let written = (|| -> std::io::Result<()> {
-            let mut f = opts.open(&tmp)?;
+        let (tmp, f) = create_private_temp(&dir, name)?;
+        // The file is moved in and closed before the rename (Windows
+        // cannot rename an open file).
+        let written = (|mut f: std::fs::File| -> std::io::Result<()> {
             for (i, p) in keep {
                 writeln!(f, "{}", serde_json::json!({"i": i, "p": hex::encode(p)}))?;
             }
             f.sync_all()
-        })();
+        })(f);
         if let Err(e) = written {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
@@ -1274,6 +1268,48 @@ impl PayloadStore {
         self.file.flush()?;
         self.file.sync_all()
     }
+}
+
+/// A new, empty file in `dir` to write a replacement into before renaming
+/// it over the real one. The name is unpredictable (`.<stem>.tmp-<random>`)
+/// and the file is created exclusively (`O_CREAT | O_EXCL`, mode 0600 on
+/// Unix): a symlink or file someone planted under the name makes the
+/// create fail rather than be followed. Through 0.7.2 the name was
+/// `.<stem>.tmp-<pid>`, opened with truncate, which wrote through a planted
+/// symlink.
+fn create_private_temp(
+    dir: &std::path::Path,
+    stem: &str,
+) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+    use std::hash::{BuildHasher, Hasher};
+    let mut last = None;
+    for attempt in 0u32..16 {
+        // RandomState is seeded from the OS per thread: other processes
+        // cannot predict the name.
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        h.write_u32(attempt);
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+        );
+        let tmp = dir.join(format!(".{stem}.tmp-{:016x}", h.finish()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&tmp) {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("could not create a temporary file")))
 }
 
 /// The salt for leaf `index` from the `<journal>.salts` sidecar (SPEC §8
@@ -1983,20 +2019,13 @@ fn persist_witness_state(
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
-    let tmp = dir.join(format!(".witness-state.tmp-{}", std::process::id()));
-    {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(&json)?;
-        f.sync_all()?;
+    let (tmp, mut f) = create_private_temp(dir, "witness-state")?;
+    let written = f.write_all(&json).and_then(|()| f.sync_all());
+    drop(f);
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, p)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
-    std::fs::rename(&tmp, p)?;
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     Ok(())
