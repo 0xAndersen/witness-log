@@ -261,7 +261,7 @@ jobs:
           set -euo pipefail
           test -s "$BUNDLE" || { echo "::error::attest-build-provenance wrote no bundle"; exit 1; }
           cp "$BUNDLE" "assets/witness-log-${RELEASE_TAG}.sigstore.json"
-      - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           # On manual dispatch there is no tag yet: the action creates it
           # at this commit. Tags created with the Actions token do not
