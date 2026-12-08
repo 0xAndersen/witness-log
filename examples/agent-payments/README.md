@@ -48,7 +48,9 @@ that row and prints why.
    Base Sepolia). The buyer records an intent, then the payment
    requirements plus its payment payload with `x402.record_grant`. The
    seller records the same payment, an intent to settle, the result, and
-   the settlement response as an anchor with `x402.record_receipt`. The
+   the settlement response as an anchor with `x402.record_receipt` (the
+   anchor commits to the response under a random nonce; the response
+   itself stays in `seller.jsonl.receipts` for a dispute bundle). The
    seller records the delivered bytes as a handoff sent, and the buyer
    records them as received, then its result.
 5. **Witnessed.** Each log goes to all three witnesses (`witness submit

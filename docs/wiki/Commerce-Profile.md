@@ -65,6 +65,30 @@ proof so a verifier can recompute the hash and fetch the settlement from
 `anchor_url` itself. Off-chain rails use a CAIP-2 style identifier the
 profile defines (`vi.offchain_chain_id("visa")`).
 
+The proof carries no payment data (0.7.3+). Every dossier you hand on
+carries every proof, and an anchor leaf cannot be forgotten, so through
+0.7.2 a card settlement's `card_last4` or cardholder name, and an x402
+payer's wallet, amount and transaction hash, ended up in cleartext in
+every export, including each customer's in every other customer's
+dispute bundle. The proof now holds only `profile`, `chain_id`, the
+mandate reference and `receipt_salted_sha256` = SHA-256 of the RFC 8785
+bytes of `{"nonce": <random>, "settlement": ..., "tx_ref": ...,
+"account": ...}` (`ap2.receipt_opening`, `ap2.settlement_commitment`).
+`record_receipt` keeps that opening in `<journal>.receipts` (mode 0600);
+`dispute_export` puts it in the bundle of a dispute that names that
+receipt (`receipt_opening`, `settlement`, `settlement_verified`), and
+`ap2.forget_receipt(log, index)` erases it, after which the commitment
+reveals nothing. The leaf's own `anchor_url` is still cleartext in every
+dossier: point it at something that does not identify the payment.
+Receipts written by older releases keep the settlement in the proof and
+still verify and bind.
+
+For a grant recorded with `salted=True, nonce=...`, pass the same
+`nonce=` to `record_receipt`: the proof then names the grant's salted
+reference (`authorization_scope_hash`) instead of `mandate_sha256`, which
+would let anyone holding a candidate mandate confirm the receipt refers to
+it. `bind_profile_ap2(..., mandate=..., nonce=...)` matches either form.
+
 ## Binding the two logs
 
 ```python
@@ -89,14 +113,32 @@ credential onto the same calls; `x402.bind` and `vi.bind` wrap
 
 ```python
 ap2.dispute_export(log_b, [grant_index, receipt_index], "dispute-2026-10-12",
-    payloads={grant_index: mandate_bytes}, bindings=[report], dossier_json=witnessed_dossier)
+    journal_path="merchant.jsonl", bindings=[report], mandate=mandate,
+    include_dossier=False)    # only this payment's leaves leave the building
 ```
 
-Writes `dossier.json`, `disclosures.json` (leaf, payload and salt per index
-where available, so the counterparty can check each against `payload_hash`
-with `verify_disclosure`), `bindings.json` and `MANIFEST.sha256`. The
-bundle is self-contained: the receiving party verifies the dossier against
-their own trusted directory, checks the disclosures, and re-runs the bind.
+Pass the disputed payment's leaves only: the bundle discloses exactly the
+indices you give. It holds (all files `0600`):
+
+- `disclosures.json`: per index the leaf, and its payload and salt where
+  available (checked against `payload_hash` with `verify_disclosure`); for
+  a receipt, the opening `record_receipt` kept (`receipt_opening`:
+  settlement, `tx_ref`, `account`, nonce) with `settlement_verified`;
+- `slice.json`: the checkpoint with its cosignatures and only the disputed
+  leaves, each with an inclusion proof (`witness_log.verify_inclusion`),
+  when the log can prove inclusion at that checkpoint's size (the current
+  dossier; for an older witnessed head use the CLI's slice export);
+- `dossier.json`, the whole log (every other leaf as a salted commitment,
+  and every anchor's `anchor_url` in cleartext), unless
+  `include_dossier=False`;
+- `mandate.json`, the mandate as both sides hashed it, when `mandate=` is
+  given; `bindings.json`, the reports you pass; `MANIFEST.sha256`.
+
+The recipient verifies the checkpoint (or dossier) against their own
+trusted directory, checks the inclusion proofs and the disclosures, and
+recomputes the mandate hash from `mandate.json`. The bundle is not enough
+to re-run the bind: that needs the counterparty's dossier too, which the
+counterparty holds; `bindings.json` carries the report the exporter got.
 
 ## What this proves and does not
 

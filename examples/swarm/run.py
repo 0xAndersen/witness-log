@@ -90,6 +90,46 @@ def download_asset(asset_id: int, dest: str) -> None:
         )
 
 
+def checksum_failures(sums_text: str | None, files: dict[str, str]) -> list[str]:
+    """What is wrong with ``files`` ({name: sha256 hex}) against the text
+    of a SHA256SUMS file: everything when there is none, and every file
+    it has no line for or a different digest for. Through 0.7.2 a missing
+    SHA256SUMS, or a file it did not list, passed: the downloaded binary
+    then ran unchecked."""
+    if sums_text is None:
+        return ["the release has no SHA256SUMS asset; refusing to run unverified downloads"]
+    want: dict[str, str] = {}
+    for line in sums_text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            want[parts[1].lstrip("*")] = parts[0].lower()
+    out = []
+    for name, got in files.items():
+        if name not in want:
+            out.append(f"SHA256SUMS has no entry for {name}")
+        elif want[name] != got:
+            out.append(f"checksum mismatch for {name}: SHA256SUMS says {want[name]}, the download is {got}")
+    return out
+
+
+def verify_checksums(sums: dict | None, work: str, paths: tuple[str, ...]) -> None:
+    """Download the release's SHA256SUMS and check every path against it;
+    exit on any failure."""
+    text = None
+    if sums:
+        sums_path = os.path.join(work, "SHA256SUMS")
+        download_asset(sums["id"], sums_path)
+        with open(sums_path, encoding="utf-8") as f:
+            text = f.read()
+    digests = {}
+    for p in paths:
+        with open(p, "rb") as f:
+            digests[os.path.basename(p)] = hashlib.sha256(f.read()).hexdigest()
+    failures = checksum_failures(text, digests)
+    if failures:
+        raise SystemExit("; ".join(failures))
+
+
 def prepare_release(tag: str, work: str) -> tuple[str, str]:
     """Download the CLI tarball and the wheel for this platform from the
     GitHub release, install the wheel in a fresh venv, return (cli, python)."""
@@ -108,14 +148,7 @@ def prepare_release(tag: str, work: str) -> tuple[str, str]:
     whl = os.path.join(work, whl_asset["name"])
     download_asset(cli_asset["id"], cli_tgz)
     download_asset(whl_asset["id"], whl)
-    if sums:
-        sums_path = os.path.join(work, "SHA256SUMS")
-        download_asset(sums["id"], sums_path)
-        want = {l.split()[1].lstrip("*"): l.split()[0] for l in open(sums_path) if l.strip()}
-        for p in (cli_tgz, whl):
-            got = hashlib.sha256(open(p, "rb").read()).hexdigest()
-            if want.get(os.path.basename(p)) not in (None, got):
-                raise SystemExit(f"checksum mismatch for {p}")
+    verify_checksums(sums, work, (cli_tgz, whl))
     subprocess.run(["tar", "xzf", cli_tgz, "-C", work], check=True)
     cli = next(os.path.join(r, f) for r, _, fs in os.walk(work) for f in fs if f == "witness-log")
     os.chmod(cli, 0o755)

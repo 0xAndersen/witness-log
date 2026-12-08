@@ -140,7 +140,7 @@ journal's head cosigned and returns the dossier.
 ```ts
 import { WitnessLogMCP } from "@witness-log/client";
 
-const wl = await WitnessLogMCP.start({ sessionId: "agent-1" });   // python -m witness_log.mcp_server
+const wl = await WitnessLogMCP.start({ sessionId: "agent-1" });   // runs witness-log-mcp
 
 const tx = await wl.step("transfer", async () => pay(250), { args: { amount_usd: 250 } });
 // intent leaf before pay() runs, result leaf after (or an "error" result, and the error rethrown)
@@ -150,6 +150,15 @@ const report = await wl.verify();           // { verdict: "unanchored", tamperAl
 const dossier = await wl.exportDossier();   // hand to anyone; check with cli.verify(...)
 await wl.close();
 ```
+
+By default the server is the `witness-log-mcp` console script on `PATH`.
+Only with `python` (or `$WITNESS_LOG_PYTHON`), or when no console script
+is found, does it fall back to `python -m witness_log.mcp_server`, started
+from `/` (the home directory on Windows) with `PYTHONSAFEPATH=1`:
+`python -m` puts its working directory first on `sys.path`, and a
+`json.py` in your project would otherwise run inside the server. Give
+paths in `env` as absolute paths for that reason; `home` is resolved for
+you.
 
 Options: `serverPath` runs a specific `witness_mcp_server.py`;
 `python` (or `$WITNESS_LOG_PYTHON`) picks the interpreter; `command`

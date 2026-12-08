@@ -175,5 +175,36 @@ def test_submit_round_sends_nothing_to_a_refused_witness(tmp_path):
         witness.close()
 
 
+def test_guarded_names_are_checked_before_they_are_looked_up(monkeypatch):
+    """A lookup of a name the caller chose already carries data to whoever
+    runs its zone. Through 0.7.2 every check came after getaddrinfo."""
+    seen = []
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **kw: seen.append(host) or [])
+    for host in ("localhost", "printer", "db.internal", "nas.local", "x.home.arpa", "bad_name.example.com", "-x.example.com", ""):
+        with pytest.raises(ValueError, match="local name|not a valid DNS host name"):
+            witness_address_guard(False)(host, 80)
+    with pytest.raises(ValueError, match="link-local, metadata"):
+        witness_address_guard(True)("169.254.169.254", 80)  # a literal is judged as itself
+    assert seen == []
+    witness_address_guard(True)("printer", 80)  # the switch allows local names; they are looked up
+    assert seen == ["printer"]
+
+
+def test_a_guarded_request_through_a_proxy_is_refused_unresolved(monkeypatch):
+    """The proxy resolves the name itself, so the vetted addresses could
+    not be enforced. Through 0.7.2 the request then went through the proxy
+    unpinned, without a word."""
+    seen = []
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **kw: seen.append(host) or [])
+    for k in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+    for url in ("http://witness.example.com", "https://witness.example.com"):
+        with pytest.raises(ValueError, match="proxy"):
+            _post(url, "checkpoint", 1, guard=witness_address_guard(False))
+    assert seen == []
+
+
 def test_the_operator_switch_name():
     assert witnessing.ALLOW_PRIVATE_ENV == "WITNESS_LOG_ALLOW_PRIVATE_WITNESSES"

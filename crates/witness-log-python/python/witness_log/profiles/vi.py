@@ -62,16 +62,19 @@ def record_receipt(
     chain_id: Optional[str] = None,
     account: Optional[str] = None,
     credential: Union[Mapping[str, Any], bytes, str, None] = None,
+    nonce: Optional[str] = None,
 ) -> int:
     """Anchor the transaction outcome. Give either ``chain_id`` (CAIP-2,
     for a chain-settled transaction) or ``network`` (a rail label, made
     into ``offchain:<network>``). ``credential`` embeds the credential's
-    hash so the receipt names the intent it settled."""
+    hash so the receipt names the intent it settled; with the ``nonce`` of
+    a grant recorded ``salted=True``, its salted reference instead. The
+    outcome itself is committed, not carried (see ``ap2.record_receipt``)."""
     if (chain_id is None) == (network is None):
         raise ValueError("pass exactly one of chain_id= (CAIP-2) or network= (a rail label)")
     chain = chain_id if chain_id is not None else offchain_chain_id(str(network))
     return ap2.record_receipt(
-        log, outcome, chain_id=chain, account=account, tx_ref=tx_ref, anchor_url=anchor_url, mandate=credential, profile="vi"
+        log, outcome, chain_id=chain, account=account, tx_ref=tx_ref, anchor_url=anchor_url, mandate=credential, nonce=nonce, profile="vi"
     )
 
 

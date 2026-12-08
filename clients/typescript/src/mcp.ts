@@ -4,6 +4,9 @@
  * starts it over stdio with the official MCP SDK and maps its tools onto
  * `step`, `forget`, `exportDossier`, `verify` and `submit`.
  */
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -14,11 +17,17 @@ export interface WitnessLogMCPOptions {
   metadata?: Record<string, unknown>;
   /**
    * Path to `integrations/mcp/witness_mcp_server.py`. When omitted the
-   * server is started as `python -m witness_log.mcp_server` (what the
-   * `witness-log-mcp` console script runs; needs `pip install "witness-log[mcp]"`).
+   * server is the `witness-log-mcp` console script on `PATH` (from
+   * `pip install "witness-log[mcp]"`). `python -m witness_log.mcp_server`
+   * is used only when `python` / `$WITNESS_LOG_PYTHON` is set or no
+   * console script is found, and then runs from a directory nobody else
+   * can write (`/`; the home directory on Windows) with
+   * `PYTHONSAFEPATH=1`: `python -m` puts its working directory first on
+   * `sys.path`, so a `json.py` in the project directory would run inside
+   * the server.
    */
   serverPath?: string;
-  /** Python interpreter. Default: `$WITNESS_LOG_PYTHON`, else `python3` (`python` on Windows). */
+  /** Python interpreter for `python -m witness_log.mcp_server`. Default: `$WITNESS_LOG_PYTHON`, else `python3` (`python` on Windows). */
   python?: string;
   /** Full command override, e.g. `{command: "uvx", args: ["--from", "witness-log[mcp]", "witness-log-mcp"]}`. */
   command?: { command: string; args: string[] };
@@ -74,17 +83,12 @@ export class WitnessLogMCP {
 
   /** Start the server, connect, and initialise (or resume) the chain. */
   static async start(opts: WitnessLogMCPOptions): Promise<WitnessLogMCP> {
-    const python = opts.python ?? process.env.WITNESS_LOG_PYTHON ?? (process.platform === "win32" ? "python" : "python3");
-    const cmd =
-      opts.command ??
-      (opts.serverPath !== undefined
-        ? { command: python, args: [opts.serverPath] }
-        : { command: python, args: ["-m", "witness_log.mcp_server"] });
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
     Object.assign(env, opts.env ?? {});
-    if (opts.home !== undefined) env.WITNESS_LOG_HOME = opts.home;
-    const transport = new StdioClientTransport({ command: cmd.command, args: cmd.args, env, stderr: "pipe" });
+    if (opts.home !== undefined) env.WITNESS_LOG_HOME = resolve(opts.home);
+    const cmd: ServerCommand = opts.command ?? serverCommand(opts, env);
+    const transport = new StdioClientTransport({ command: cmd.command, args: cmd.args, env, stderr: "pipe", cwd: cmd.cwd });
     const client = new Client({ name: "@witness-log/client", version: "0.4.0" });
     await client.connect(transport);
     try {
@@ -161,9 +165,17 @@ export class WitnessLogMCP {
     return out;
   }
 
-  /** Get the current head cosigned by witnesses from `directory`. */
-  async submit(directory: Record<string, unknown>, opts: { maxWitnesses?: number; minWitnesses?: number } = {}) {
-    const args: Record<string, unknown> = { directory };
+  /**
+   * Get the current head cosigned by witnesses. Without `directory` the
+   * server uses the operator's (`WITNESS_LOG_TRUSTED_DIRECTORY`, else
+   * `$WITNESS_LOG_HOME/witnesses.json`). Passing `directory` needs the
+   * server started with `env: { WITNESS_LOG_ALLOW_CALLER_DIRECTORIES: "1" }`
+   * (since 0.7.3): a directory in a tool call chooses which hosts the
+   * server contacts.
+   */
+  async submit(directory?: Record<string, unknown>, opts: { maxWitnesses?: number; minWitnesses?: number } = {}) {
+    const args: Record<string, unknown> = {};
+    if (directory !== undefined) args.directory = directory;
     if (opts.maxWitnesses !== undefined) args.max_witnesses = opts.maxWitnesses;
     if (opts.minWitnesses !== undefined) args.min_witnesses = opts.minWitnesses;
     const r = await this.tool("submit_to_witnesses", args);
@@ -194,6 +206,45 @@ async function call(client: Client, name: string, args: Record<string, unknown>)
     return ("result" in sc ? sc.result : sc) as Record<string, unknown>;
   }
   return JSON.parse(text) as Record<string, unknown>;
+}
+
+interface ServerCommand {
+  command: string;
+  args: string[];
+  cwd?: string;
+}
+
+/**
+ * How the server is started when no `command` is given: `serverPath`
+ * with the interpreter; the `witness-log-mcp` console script (its
+ * `sys.path` starts at its own directory, never the working directory);
+ * or, for an explicit interpreter or when there is no console script,
+ * `python -m witness_log.mcp_server` from a safe directory with
+ * `PYTHONSAFEPATH=1` (set in `env`).
+ */
+function serverCommand(opts: WitnessLogMCPOptions, env: Record<string, string>): ServerCommand {
+  const explicit = opts.python ?? process.env.WITNESS_LOG_PYTHON;
+  const python = explicit ?? (process.platform === "win32" ? "python" : "python3");
+  if (opts.serverPath !== undefined) return { command: python, args: [opts.serverPath] };
+  if (explicit === undefined) {
+    const script = onPath("witness-log-mcp", env.PATH ?? process.env.PATH ?? "");
+    if (script !== undefined) return { command: script, args: [] };
+  }
+  env.PYTHONSAFEPATH = "1";
+  return { command: python, args: ["-m", "witness_log.mcp_server"], cwd: process.platform === "win32" ? homedir() : "/" };
+}
+
+/** `name` in an absolute `PATH` entry (with `PATHEXT` on Windows); relative entries, which resolve against the working directory, are skipped. */
+function onPath(name: string, path: string): string | undefined {
+  const exts = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";") : [""];
+  for (const dir of path.split(delimiter)) {
+    if (!dir || !isAbsolute(dir)) continue;
+    for (const ext of exts) {
+      const p = join(dir, name + ext);
+      if (existsSync(p)) return p;
+    }
+  }
+  return undefined;
 }
 
 function headOf(r: Record<string, unknown>): ChainHead {

@@ -348,7 +348,7 @@ class WitnessLogSpanProcessor(SpanProcessor):
         data = witness_log.canonical_json(payload)
         idx = self.log.append_memory(data)
         if self.recorder.keep_payloads:
-            self.recorder.payloads[idx] = data
+            self.recorder._keep(idx, data)  # capped, and dropped when the leaf is forgotten
 
     def _fail(self, where: str, e: BaseException) -> None:
         self.recorder.errors.append(f"{where}: {type(e).__name__}: {e}")

@@ -67,7 +67,9 @@ and MUST NOT let it change the verdict. The point is transparency about
 *what a valid signature means*: under a `platform_held` key, a valid
 signature proves the hosting platform authorised the leaves, not that the
 agent alone did. `undisclosed` is the weakest tier and is never treated as
-neutral; the CLI prints it.
+neutral. It is in each binding of the dossier for a verifier to show;
+`witness-log verify` does not print it today, and the Python package
+cannot set it (every binding it writes is `undisclosed`).
 
 ## Revocation
 
@@ -155,7 +157,8 @@ let (mut log, report) = JournaledLog::resume_with_identity("agent.jsonl", &seed)
 
 A plain `resume` of a sealed journal fails with a message naming the fix;
 a resume with the wrong seed fails because the header pins the public key.
-Disclose custody as `kms`/`hsm` on the binding so verifiers see it.
+Custody (`kms`/`hsm`) belongs on the binding so verifiers see it; the
+Python package cannot set it yet (see above).
 
 ## Where the private material is
 
@@ -167,7 +170,7 @@ Disclose custody as `kms`/`hsm` on the binding so verifiers see it.
 | `witness.key` (operators) | witness seed | 0600 | yes, **with `logs/`** |
 
 An identity key in a KMS: generate the seed there, pass it as
-`identity_seed` at `create`, and disclose custody as `kms`. The journal
+`identity_seed` at `create` (custody stays `undisclosed` from Python). The journal
 header will still hold the seed in the reference implementation; embedders
 who need the seed never to touch disk implement the signing hook in Rust.
 

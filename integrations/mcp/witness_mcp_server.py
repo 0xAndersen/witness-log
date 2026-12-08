@@ -5,7 +5,11 @@ Since 0.3.6 the server ships inside the Python package, so nothing needs
 to be copied from this repository:
 
     pip install "witness-log[mcp]"
-    witness-log-mcp                       # or: python -m witness_log.mcp_server
+    witness-log-mcp
+
+Prefer ``witness-log-mcp`` to ``python -m witness_log.mcp_server``:
+``python -m`` puts the working directory (the host's project directory)
+first on ``sys.path``, so a ``json.py`` there would run inside the server.
 
 This file is kept so existing client configurations that point at
 ``integrations/mcp/witness_mcp_server.py`` keep working. The tools, their

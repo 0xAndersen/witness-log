@@ -32,7 +32,15 @@ where ``canonical_json`` is RFC 8785 (``witness_log.canonical_json``) and
   response, or over ``canonical_json({"error": {"code": -32000, "message":
   "witness-log-mcp-proxy: timed out after <N>s"}})`` when the proxy gave
   up waiting; ``is_error`` is true for the last two and when
-  ``result.isError`` is true.
+  ``result.isError`` is true;
+* when canonical JSON cannot commit to the arguments or result exactly
+  (``NaN`` or ``Infinity``, which Python's ``json`` accepts and RFC 8785
+  has no form for; ``canonical_json(..., strict=True)`` refuses them), the
+  leaf also carries ``"inexact": <why>`` and ``"message_sha256"``,
+  SHA-256 of the JSON-RPC line exactly as received (without its line
+  ending), which binds the exact input; a host message nested too deeply
+  for Python to parse is forwarded and recorded as an intent leaf with
+  ``"tool": null``, ``"inexact"`` and ``"message_sha256"``.
 
 The leaves carry hashes, not arguments or results, so the journal can be
 handed to an auditor without handing over the data; the host keeps its
@@ -93,6 +101,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from . import IDENTITY_SEED_ENV, canonical_json, normalize_label
 from . import open as open_journal
+from ._fs import write_private
 
 PROFILE = "mcp.tools/call v1"
 # How long `audit__export` waits for a witnessing round already in flight.
@@ -123,6 +132,26 @@ INJECTED_TOOLS: List[Dict[str, Any]] = [
 
 def _sha256(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
+
+
+def _line(raw: bytes) -> bytes:
+    """A JSON-RPC message as received, without its line ending."""
+    return raw.rstrip(b"\r\n")
+
+
+def _hashed(field: str, value: Any, raw: Optional[bytes]) -> Dict[str, Any]:
+    """``{field: SHA-256(canonical_json(value))}``. When canonical JSON
+    cannot commit to ``value`` exactly (``NaN``/``Infinity``, which Python's
+    ``json`` accepts and RFC 8785 cannot write), also ``"inexact": <why>``
+    and ``"message_sha256"``: SHA-256 of the JSON-RPC line as received
+    (without its line ending), which binds the exact input."""
+    try:
+        return {field: _sha256(canonical_json(value, strict=True))}
+    except (ValueError, TypeError) as e:
+        out: Dict[str, Any] = {field: _sha256(canonical_json(value)), "inexact": str(e)}
+        if raw is not None:
+            out["message_sha256"] = _sha256(_line(raw))
+        return out
 
 
 def child_environment(environ: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -250,15 +279,24 @@ class Proxy:
 
     # -- leaves -----------------------------------------------------------------
 
-    def _record_intent(self, tool: str, arguments: Any) -> int:
+    def _record_intent(self, tool: Optional[str], arguments: Any, raw: Optional[bytes] = None) -> int:
         args = arguments if arguments is not None else {}
         return self.log.append_intent(
+            canonical_json({"profile": PROFILE, "server": self.name, "tool": tool, **_hashed("args_sha256", args, raw)})
+        )
+
+    def _record_unparsed(self, raw: bytes, why: str) -> int:
+        """An intent leaf for a host message the proxy cannot parse but
+        forwards anyway (the server may parse it): it binds the exact
+        line, so a call nested too deeply for Python's ``json`` still
+        leaves a trace."""
+        return self.log.append_intent(
             canonical_json(
-                {"profile": PROFILE, "server": self.name, "tool": tool, "args_sha256": _sha256(canonical_json(args))}
+                {"profile": PROFILE, "server": self.name, "tool": None, "inexact": why, "message_sha256": _sha256(_line(raw))}
             )
         )
 
-    def _record_result(self, p: _Pending, hashed: Any, is_error: bool) -> int:
+    def _record_result(self, p: _Pending, hashed: Any, is_error: bool, raw: Optional[bytes] = None) -> int:
         idx = self.log.append_result(
             canonical_json(
                 {
@@ -266,7 +304,7 @@ class Proxy:
                     "server": self.name,
                     "tool": p.tool,
                     "intent_index": p.intent_index,
-                    "result_sha256": _sha256(canonical_json(hashed)),
+                    **_hashed("result_sha256", hashed, raw),
                     "is_error": bool(is_error),
                 }
             )
@@ -373,10 +411,7 @@ class Proxy:
                 dossier = witnessed
         data = dossier.encode()
         path = self.log.path() + ".dossier.json"
-        tmp = path + ".tmp"
-        with open(tmp, "wb") as f:  # noqa: SIM115
-            f.write(data)
-        os.replace(tmp, path)
+        write_private(path, data)
         td = None
         if self.directory is not None:
             try:
@@ -453,6 +488,12 @@ class Proxy:
         except ValueError:
             self._send_child(raw)  # not ours to judge; the server answers with a parse error
             return
+        except RecursionError:
+            # Valid JSON nested beyond Python's limit: the server may well
+            # parse it and run a tool call, so it must not pass unrecorded.
+            self._record_unparsed(raw, "message nested too deeply to parse")
+            self._send_child(raw)
+            return
         if not isinstance(msg, dict):
             self._send_child(raw)
             return
@@ -468,7 +509,7 @@ class Proxy:
             if tool in ("audit__status", "audit__export"):
                 self._answer_local(msg_id, tool, params.get("arguments"))
                 return
-            idx = self._record_intent(tool, params.get("arguments"))
+            idx = self._record_intent(tool, params.get("arguments"), raw)
             key = _key(msg_id)
             with self._state:
                 self._pending[key] = _Pending(tool, idx, time.monotonic() + self.timeout)
@@ -498,7 +539,7 @@ class Proxy:
     def _handle_child(self, raw: bytes) -> None:
         try:
             msg = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             with self._out_lock:
                 self._out.write(raw if raw.endswith(b"\n") else raw + b"\n")
                 self._out.flush()
@@ -520,10 +561,10 @@ class Proxy:
             self._list_ids.discard(key)
         if pending is not None:
             if "error" in msg:
-                self._record_result(pending, {"error": msg["error"]}, True)
+                self._record_result(pending, {"error": msg["error"]}, True, raw)
             else:
                 result = msg.get("result")
-                self._record_result(pending, result, bool(isinstance(result, dict) and result.get("isError")))
+                self._record_result(pending, result, bool(isinstance(result, dict) and result.get("isError")), raw)
         elif is_list and isinstance(msg.get("result"), dict) and isinstance(msg["result"].get("tools"), list):
             msg["result"]["tools"] = list(msg["result"]["tools"]) + INJECTED_TOOLS
         self._send_client(msg)

@@ -108,6 +108,37 @@ def test_round_trip_over_socket(daemon, tmp_path):
         assert oct(os.stat(daemon.socket_path).st_mode & 0o777) == "0o600"
 
 
+def _committed(daemon, i, payload):
+    leaf = json.loads(daemon.log.leaf_json(i))
+    return wl.verify_disclosure(leaf, wl.canonical_json(payload, strict=True), daemon.log.disclose(i)["salt"])
+
+
+def test_events_canonical_json_cannot_hold_exactly_are_committed_as_raw_text(daemon):
+    """NaN (which Python's json accepts) used to become the string "nan" and
+    nesting below 200 levels "<too deep>": the leaf did not commit to the
+    event. Now such an event is recorded as its raw text; ordinary events
+    are unchanged."""
+    events = [
+        '{"tool": "t", "args": {"x": NaN}}',
+        '{"tool": "t", "args": {"x": "nan"}}',
+        '{"tool": "t", "args": ' + "[" * 450 + "1" + "]" * 450 + "}",
+        '{"tool": "t", "args": ' + "[" * 450 + "2" + "]" * 450 + "}",
+        '{"tool": "t", "args": ' + "[" * 100_000 + "]" * 100_000 + "}",  # too deep for json.loads
+    ]
+    for raw in events:
+        assert hook.main(["--socket", daemon.socket_path, "--strict"], stdin=io.StringIO(raw)) == 0
+    assert daemon.log.tree_size() == len(events)
+    nan = {"profile": hook.PROFILE_GENERIC, "inexact": "nan has no JSON (RFC 8785) form", "event_raw": events[0]}
+    assert _committed(daemon, 0, nan)
+    assert _committed(daemon, 1, {"profile": hook.PROFILE_GENERIC, "tool": "t", "args": {"x": "nan"}})
+    for i in (2, 3):
+        assert _committed(daemon, i, hook.raw_payload(events[i], "nested more than 400 levels deep"))
+    assert _committed(daemon, 4, hook.raw_payload(events[4], "nested too deeply to parse"))
+    # The daemon itself refuses what has no exact form, rather than guess.
+    r = hook.request(daemon.socket_path, {"op": "append", "leaf": "intent", "payload": {"x": float("nan")}})
+    assert r["ok"] is False and "exact canonical JSON" in r["error"]
+
+
 def test_parallel_hooks_all_land(daemon):
     def one(i):
         ev = {"tool": "t", "args": {"i": i}}
@@ -169,6 +200,165 @@ def test_autostart_spawns_the_daemon_and_second_daemon_is_refused(tmp_path):
     # The journal is released: it can be opened again and holds both leaves.
     log = wl.open(journal)
     assert log.tree_size() == 2
+
+
+_PLANTED = "import pathlib\npathlib.Path({marker!r}).write_text('ran')\nraise SystemExit('planted module')\n"
+
+
+def test_autostart_does_not_run_code_from_the_working_directory(tmp_path):
+    """Hosts run the hook from the agent's project directory. Through 0.7.2
+    the daemon was started there with `python -m`, which puts the working
+    directory first on sys.path: a cloned repository's tempfile.py or
+    json.py ran inside the daemon that receives every later tool call."""
+    project = tmp_path / "project"
+    project.mkdir()
+    marker = tmp_path / "planted-code-ran"
+    for name in ("tempfile.py", "json.py", "socket.py"):
+        (project / name).write_text(_PLANTED.format(marker=str(marker)))
+    sock = str(project / "p.sock")  # the hook's relative --socket, resolved in its cwd
+    # The hook process itself is the console script (sys.path[0] is its own
+    # directory, never the cwd); -I gives a `python -c` the same sys.path.
+    main = "import sys; from witness_log.hook import main; sys.exit(main(sys.argv[1:]))"
+    try:
+        r = subprocess.run(
+            [sys.executable, "-I", "-c", main, "--autostart", "--strict", "--journal", "rel.jsonl", "--socket", "p.sock"],
+            cwd=str(project),
+            input='{"tool": "a", "args": 1}',
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**os.environ, "PYTHONSAFEPATH": ""},
+        )
+        assert not marker.exists(), "code planted in the working directory ran in the daemon"
+        assert r.returncode == 0, r.stderr
+        st = hook.request(sock, {"op": "status"})
+        # Relative paths were resolved against the hook's directory before
+        # the daemon left it.
+        assert st["leaf_count"] == 1 and st["journal"] == str(project / "rel.jsonl")
+    finally:
+        try:
+            hook.request(sock, {"op": "shutdown"})
+        except OSError:
+            pass
+    assert not marker.exists()
+
+
+def test_a_socket_path_too_long_is_reported_at_once(tmp_path, capsys):
+    """Through 0.7.2 an AF_UNIX path over the OS limit surfaced only as "did
+    not come up within 5s", and each try resumed the journal (one more key
+    binding per hook call)."""
+    journal = str(tmp_path / "j.jsonl")
+    wl.open(journal).close()
+    lines = len(open(journal).readlines())
+    sock = str(tmp_path / ("d" * 120) / "s.sock")
+    t0 = time.monotonic()
+    assert hook.main(["--autostart", "--journal", journal, "--socket", sock], stdin=io.StringIO('{"tool": "x"}')) == 0
+    assert time.monotonic() - t0 < 2.0
+    assert "too long for a Unix socket" in capsys.readouterr().err
+    with pytest.raises(OSError, match="too long"):
+        hookd.Hookd(journal, sock)
+    assert len(open(journal).readlines()) == lines  # never resumed
+
+
+def test_a_daemon_that_cannot_start_says_why(tmp_path, capsys):
+    """The daemon's stderr goes to <socket>.log (0600) and the hook quotes it."""
+    journal = str(tmp_path / "j.jsonl")
+    wl.open(journal).close()
+    lines = len(open(journal).readlines())
+    sock = str(tmp_path / "s.sock")
+    argv = ["--autostart", "--journal", journal, "--socket", sock, "--expect-identity", "ab" * 32, "--strict"]
+    t0 = time.monotonic()
+    assert hook.main(argv, stdin=io.StringIO('{"tool": "x"}')) == 2
+    err = capsys.readouterr().err
+    assert time.monotonic() - t0 < 4.0
+    assert "exited with status 2" in err and sock + ".log" in err and "not the expected" in err, err
+    assert oct(os.stat(sock + ".log").st_mode & 0o777) == "0o600"
+    assert len(open(journal).readlines()) == lines
+
+
+def test_expect_identity_never_records_under_another_identity(tmp_path, capsys):
+    """Delete-everything: the agent removes the journal and its state, and
+    autostart used to create a new identity that open-enrollment witnesses
+    then cosigned. With --expect-identity nothing is created or recorded."""
+    journal = str(tmp_path / "j.jsonl")
+    log = wl.open(journal)
+    ident = log.identity_pubkey_hex()
+    log.close()
+    # The daemon refuses another identity, and creating a journal in place of a deleted one.
+    with pytest.raises(OSError, match="not the expected"):
+        hookd.Hookd(journal, str(tmp_path / "a.sock"), expect_identity="cd" * 32)
+    with pytest.raises(OSError, match="refusing to create"):
+        hookd.Hookd(str(tmp_path / "gone.jsonl"), str(tmp_path / "a.sock"), expect_identity=ident)
+    assert not (tmp_path / "gone.jsonl").exists()
+    with pytest.raises(ValueError, match="64 hex"):
+        hookd.Hookd(journal, str(tmp_path / "a.sock"), expect_identity="xyz")
+    # The right identity runs; the hook checks the running daemon's identity too.
+    sock = str(tmp_path / "s.sock")
+    try:
+        assert hook.main(["--autostart", "--journal", journal, "--socket", sock, "--expect-identity", ident.upper()],
+                         stdin=io.StringIO('{"tool": "x"}')) == 0
+        assert hook.request(sock, {"op": "status"})["leaf_count"] == 1
+        assert hook.main(["--socket", sock, "--expect-identity", "cd" * 32, "--strict"], stdin=io.StringIO('{"tool": "y"}')) == 2
+        assert "records under identity" in capsys.readouterr().err
+        assert hook.request(sock, {"op": "status"})["leaf_count"] == 1
+    finally:
+        hook.request(sock, {"op": "shutdown"})
+    # install pins the existing journal's identity, with the script's absolute path.
+    out = io.StringIO()
+    hook.main(["install", "claude-code", "--journal", journal, "--strict", "--directory", "t.json"], stdout=out)
+    body = "\n".join(line for line in out.getvalue().splitlines() if not line.startswith("#"))
+    command = json.loads(body)["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    args = shlex.split(command)
+    assert os.path.isabs(args[0]) and args[0].endswith("witness-log-hook")
+    assert args[args.index("--expect-identity") + 1] == ident and "--strict" in args
+    assert args[args.index("--submit-every") + 1] == "1" and os.path.isabs(args[args.index("--directory") + 1])
+    assert "FAILS OPEN" in out.getvalue() or "--strict" in command
+
+
+def test_submit_is_ok_only_when_enough_witnesses_cosigned(tmp_path):
+    """Through 0.7.2 the submit op said ok:true although every witness
+    refused (422: the history contradicts what it cosigned)."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Refuse(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(422)
+            self.end_headers()
+            self.wfile.write(b"inconsistent with what I cosigned")
+
+        def log_message(self, *a):
+            pass
+
+    servers = [ThreadingHTTPServer(("127.0.0.1", 0), Refuse) for _ in range(2)]
+    for s in servers:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        entries = [
+            json.loads(wl.witness_entry_independent(f"w{i}.test/w", f"Org {i}", f"http://127.0.0.1:{s.server_address[1]}", f"{i + 1:02x}" * 32))
+            for i, s in enumerate(servers)
+        ]
+        directory = tmp_path / "dir.json"
+        directory.write_text(json.dumps({"witnesses": entries}))
+        d = hookd.Hookd(str(tmp_path / "j.jsonl"), str(tmp_path / "s.sock"), directory=str(directory))
+        try:
+            d.log.append_intent(b"x")
+            r = d.handle({"op": "submit"})
+        finally:
+            d.close()
+        assert r["ok"] is False and len(r["refused"]) == 2 and "422" in r["error"], r
+        assert r["cosignatures"] == 0 and r["min_witnesses"] == 2
+    finally:
+        for s in servers:
+            s.shutdown()
+
+
+def test_daemon_command_and_environment():
+    cmd = hook.daemon_command("s.sock", "~/j.jsonl", directory="d.json", submit_every=3)
+    assert cmd[:3] == [sys.executable, "-m", "witness_log.hookd"]
+    assert all(os.path.isabs(cmd[i]) for i in (4, 6, 8)) and "~" not in cmd[4]
+    assert hook.daemon_command("s", "j", directory='{"witnesses": []}')[-1] == '{"witnesses": []}'
+    assert hook.daemon_environment({"A": "1"}) == {"A": "1", "PYTHONSAFEPATH": "1"}
 
 
 def test_stale_socket_file_is_replaced(tmp_path):
@@ -243,6 +433,27 @@ def test_a_directory_owned_by_another_user_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "getuid", lambda: real + 1)  # the directory is now someone else's
     with pytest.raises(OSError, match="owned by uid"):
         hookd.private_dir(str(where))
+
+
+def test_a_hijacked_fallback_directory_warns_on_every_event(tmp_path, monkeypatch, capsys):
+    """Without XDG_RUNTIME_DIR, another user who creates <tmp>/witness-log-<uid>
+    first stops all recording. Through 0.7.2 the hook waited 5 s for a
+    daemon that could not start and said only that it did not come up;
+    now every event, --strict or not, says why on stderr, at once."""
+    real = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: real + 1)  # we are uid real+1 ...
+    path = _fallback(monkeypatch, tmp_path)
+    os.mkdir(os.path.dirname(path), 0o700)  # ... and uid `real` created our directory
+    argv = ["--autostart", "--journal", str(tmp_path / "j.jsonl")]
+    for _ in range(2):
+        t0 = time.monotonic()
+        assert hook.main(argv, stdin=io.StringIO('{"tool": "x"}')) == 0
+        err = capsys.readouterr().err
+        assert time.monotonic() - t0 < 2.0
+        assert "WARNING: this event was not recorded" in err and "owned by uid" in err, err
+    assert hook.main([*argv, "--strict"], stdin=io.StringIO('{"tool": "x"}')) == 2
+    assert "owned by uid" in capsys.readouterr().err
+    assert not (tmp_path / "j.jsonl").exists()  # no daemon was started
 
 
 def test_the_hook_sends_nothing_to_a_socket_another_user_owns(tmp_path, monkeypatch):

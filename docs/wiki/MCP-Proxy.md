@@ -60,6 +60,17 @@ and `X` is:
 | proxy timeout | `{"error": {"code": -32000, "message": "witness-log-mcp-proxy: timed out after <N>s"}}` | `true` |
 | server exited mid-call | `{"error": {"code": -32000, "message": "witness-log-mcp-proxy: server exited with code <c> during <tool>"}}` | `true` |
 
+When canonical JSON cannot commit to the arguments or the result exactly
+(`NaN` or `Infinity`, which Python's `json` reads but RFC 8785 has no form
+for), the payload also carries `"inexact": <why>` and `"message_sha256"`:
+hex SHA-256 of the JSON-RPC line exactly as received, without its line
+ending, which binds the exact input. A host message nested too deeply for
+Python to parse is still forwarded, and recorded as an intent leaf with
+`"tool": null`, `"inexact"` and `"message_sha256"`. Nesting depth is
+otherwise unlimited: through 0.7.2 `canonical_json` replaced anything below
+200 levels with `"<too deep>"`, so two calls differing only there hashed
+the same.
+
 Each payload is then committed as `SHA256(bucket_pad(payload) || salt ||
 index)` with a fresh salt (SPEC §8), so `log.forget(i)` can erase one and
 `log.disclose(i)` can reveal one. To check a recorded call against a

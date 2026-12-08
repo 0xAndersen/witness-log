@@ -121,3 +121,78 @@ def test_sink_single_log_vs_journals(tmp_path):
     with pytest.raises(AttributeError):
         s2.payloads
     j.close()
+
+
+# --- kept payloads and forgetting (M3) --------------------------------------------
+#
+# Through 0.7.2 a Recorder kept every payload in memory for its lifetime,
+# and log.forget(i) left the copy there, where dispute_export disclosed it.
+
+
+@pytest.mark.parametrize("kind", ["journal", "memory"])
+def test_forgetting_a_leaf_drops_every_kept_copy(tmp_path, kind):
+    log = wl.open(str(tmp_path / "a.jsonl")) if kind == "journal" else wl.WitnessLog.generate()
+    rec, other = Recorder(log), Sink(log)
+    i = rec.intent("pay", {"card": "4242"})
+    j = rec.result("pay", i, "ok")
+    k = other.recorder().intent("t", {"x": 1})
+    assert log.forget(i) is True  # straight on the log, not through the Recorder
+    assert i not in rec.payloads and j in rec.payloads and k in other.payloads
+    assert rec.forget(j) is True and rec.payloads == {} and rec._kept_bytes == 0
+    other.recorder().forget(k)
+    assert other.payloads == {}
+
+
+def test_agent_journals_forget_and_disclose(tmp_path):
+    jn = AgentJournals(str(tmp_path / "audit"))
+    i = jn.recorder("a").intent("pay", {"card": "4242"})
+    assert jn.disclose(i)["complete"] is True
+    assert jn.forget(i) is True
+    d = jn.disclose(i)
+    assert d["complete"] is False and "payload" not in d and "salt" not in d
+    with pytest.raises(IndexError):
+        jn.disclose(99)
+    jn.close()
+
+
+def test_dispute_export_refuses_the_payload_of_a_forgotten_leaf(tmp_path):
+    from witness_log.profiles import ap2
+
+    log = wl.open(str(tmp_path / "a.jsonl"))
+    rec = Recorder(log)
+    i = rec.intent("pay", {"card": "4242"})
+    stale = dict(rec.payloads)  # a copy taken before the erasure
+    before = log.to_dossier_json()
+    log.forget(i)
+    for dossier in (None, before):  # also against a dossier from before the forget
+        with pytest.raises(ValueError, match="forgotten"):
+            ap2.dispute_export(log, [i], str(tmp_path / "b"), journal_path=log.path(), payloads=stale, dossier_json=dossier)
+    ap2.dispute_export(log, [i], str(tmp_path / "b"), journal_path=log.path(), payloads=rec.payloads)
+    rec_ = json.loads((tmp_path / "b" / "disclosures.json").read_text())[0]
+    assert "payload" not in rec_ and b"4242" not in (tmp_path / "b" / "disclosures.json").read_bytes()
+    log.close()
+
+
+def test_kept_payloads_are_bounded(tmp_path):
+    log = wl.open(str(tmp_path / "a.jsonl"))
+    rec = Recorder(log, max_payload_bytes=2_000)
+    idx = [rec.intent("t", {"blob": "x" * 200, "n": n}) for n in range(50)]
+    assert sum(len(p) for p in rec.payloads.values()) <= 2_000 and rec.payloads_dropped > 0
+    assert idx[-1] in rec.payloads and idx[0] not in rec.payloads  # the oldest go first
+    assert Recorder.DEFAULT_MAX_PAYLOAD_BYTES == 64 << 20
+    log.close()
+
+
+def test_payloads_on_disk_instead_of_in_memory(tmp_path):
+    """The documented alternative for long runs: the journal's own payload
+    store, which dispute_export reads, and nothing kept in memory."""
+    from witness_log.profiles import ap2
+
+    log = wl.open(str(tmp_path / "a.jsonl"), store_payloads=True)
+    rec = Recorder(log, keep_payloads=False)
+    i = rec.intent("pay", {"amount": 5})
+    assert rec.payloads == {}
+    ap2.dispute_export(log, [i], str(tmp_path / "b"), journal_path=log.path())
+    d = json.loads((tmp_path / "b" / "disclosures.json").read_text())[0]
+    assert d["complete"] is True and d["verified"] is True
+    log.close()

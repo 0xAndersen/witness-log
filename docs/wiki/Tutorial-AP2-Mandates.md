@@ -16,7 +16,7 @@ The recording uses the commerce profile helpers in
 x402 and Verifiable Intent shapes onto the same four calls.
 
 Time: 10 minutes. Needs `pip install witness-log` and
-`cargo install witness-log-cli` (v0.4.0). Everything runs on localhost.
+`cargo install witness-log-cli --version 0.7.2` (0.7.1 or newer). Everything runs on localhost.
 The output below is real, from a v0.3.6 checkout; hashes and keys differ on
 your run.
 
@@ -196,12 +196,16 @@ Four things worth noticing:
   `record_grant`; the leaf then commits to `{"mandate_sha256", "nonce"}`
   and only someone holding the nonce can tie it to the mandate.
 - **The receipt is an anchor, not a result.** `record_receipt` writes an
-  `ExternalAnchor` leaf (SPEC §3.3) whose proof JSON is the settlement
-  record plus the rail (`chain_id` in CAIP-2 form, `offchain:card` here),
-  the transaction reference and the mandate's hash; the leaf commits to
-  `SHA-256` of that exact JSON text, so a swapped receipt is detected by
-  every verifier. `anchor_url` is where an auditor can re-fetch the
-  settlement; it has to be `http(s)` and is not fetched by witness-log.
+  `ExternalAnchor` leaf (SPEC §3.3) whose proof JSON names the rail
+  (`chain_id` in CAIP-2 form, `offchain:card` here) and the mandate's
+  hash, and commits to the settlement record and the transaction
+  reference under a random nonce (`receipt_salted_sha256`) rather than
+  carrying them: the proof is in every dossier, and an anchor cannot be
+  forgotten. That opening stays in `merchant.jsonl.receipts` (0600) for
+  the dispute bundle. The leaf commits to `SHA-256` of that exact JSON
+  text, so a swapped receipt is detected by every verifier. `anchor_url`
+  is where an auditor can re-fetch the settlement; it has to be `http(s)`
+  and is not fetched by witness-log.
 
 ## Step 3: get both heads witnessed
 
@@ -401,7 +405,10 @@ available, both of them with `verified: true` meaning they recompute the
 leaf's `payload_hash`), `bindings.json` (the report above) and
 `MANIFEST.sha256`. Leaves 1 and 2 are the merchant's own intent and result,
 disclosed in full; leaf 0 (the grant) and leaf 3 (the receipt) carry their
-commitments in the leaf itself and need no payload. Running
+commitments in the leaf itself and need no payload. The receipt's record
+also carries the settlement and the nonce `record_receipt` kept, with
+`settlement_verified: true` when they recompute the proof's
+`receipt_salted_sha256`; the bundle's files are written `0600`. Running
 `bind_profile_ap2("shopper.json", "merchant-claim.json", mandate=...)`
 instead gives `exit 30`, `mandate_hash_equal: false`,
 `scope_not_widened: false`, `ok: false`.

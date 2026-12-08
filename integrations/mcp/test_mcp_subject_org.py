@@ -84,7 +84,7 @@ def _params(home, args=(), **env):
         args=["-m", "witness_log.mcp_server", *args],
         env={
             "WITNESS_LOG_HOME": str(home),
-            "WITNESS_LOG_ALLOW_PRIVATE_WITNESSES": "1",
+            "WITNESS_LOG_ALLOW_PRIVATE_WITNESSES": "1", "WITNESS_LOG_ALLOW_CALLER_DIRECTORIES": "1",
             # A source checkout under test, when PYTHONPATH points at one.
             **({"PYTHONPATH": os.environ["PYTHONPATH"]} if os.environ.get("PYTHONPATH") else {}),
             **env,

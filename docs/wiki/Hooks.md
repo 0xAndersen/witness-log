@@ -15,12 +15,21 @@ witness-log-hook install claude-code --journal ~/.witness-log/claude-code.jsonl
 ```
 
 prints (and does not write) the entries for `.claude/settings.json`, with
-the journal path your shell expanded:
+the journal path your shell expanded and the absolute path of the
+installed `witness-log-hook` (0.7.3+: a bare `witness-log-hook` is
+"command not found" when the host's PATH lacks your virtual environment,
+and Claude Code treats that as a non-blocking hook error, so nothing is
+recorded and nobody notices):
 
 ```
 # Claude Code: merge into .claude/settings.json (project) or ~/.claude/settings.json (user).
 # Every tool call becomes an intent leaf (PreToolUse) and a result leaf (PostToolUse).
-# Add --strict to the command to block tool calls when the trail cannot be written.
+# Without --strict the hook FAILS OPEN: when an event cannot be journaled the tool call still runs
+# (a warning goes to stderr). Add --strict to block the tool call instead.
+# Nothing is witnessed without --directory <trusted.json> --submit-every N; only history that
+# witnesses cosigned survives an agent that can write the journal (see docs/wiki/Hooks.md).
+# Once the journal exists, run install again (or add --expect-identity <its identity>) so a
+# deleted journal is never silently replaced by a new identity.
 {
   "hooks": {
     "PreToolUse": [
@@ -29,29 +38,48 @@ the journal path your shell expanded:
         "hooks": [
           {
             "type": "command",
-            "command": "witness-log-hook --autostart --journal /home/you/.witness-log/claude-code.jsonl"
+            "command": "/home/you/venv/bin/witness-log-hook --autostart --journal /home/you/.witness-log/claude-code.jsonl"
           }
         ]
       }
     ],
-    "PostToolUse": [
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "witness-log-hook --autostart --journal /home/you/.witness-log/claude-code.jsonl"
-          }
-        ]
-      }
-    ]
+    "PostToolUse": [ ...the same command... ]
   }
 }
+```
+
+For security use, ask for the full set once the journal exists (the
+identity is read from it):
+
+```sh
+witness-log-hook install claude-code --journal ~/.witness-log/claude-code.jsonl \
+    --strict --directory /etc/witness-log/trusted.json --submit-every 1
+# command: /home/you/venv/bin/witness-log-hook --autostart --journal ... --directory ... \
+#          --submit-every 1 --expect-identity <64 hex> --strict
 ```
 
 `--autostart` starts the daemon on the first call if none is listening.
 From then on every tool call is an intent leaf (`PreToolUse`) and a result
 leaf (`PostToolUse`), fsynced before the hook returns.
+
+> **What this protects against, and what it does not.** The hook, the
+> daemon and the agent run as the same OS user, so the agent can read the
+> identity seed (unless sealed via `WITNESS_LOG_IDENTITY_SEED_ENV`, and
+> even then from the daemon's environment), kill the daemon, and delete or
+> rewrite the journal and its state. **Only history witnesses already
+> cosigned survives that:** a rewrite of it is caught (witnesses refuse it
+> with 422, and a verifier holding the cosigned head reports it), while
+> everything after the last cosigned head can be erased without trace: up
+> to N−1 tool events with `--submit-every N`, everything without
+> `--directory`. `--strict` blocks a tool call only when its intent cannot
+> be *journaled*, not when it cannot be *witnessed*. `--expect-identity`
+> stops a deleted journal from being replaced by a fresh identity that
+> open-enrollment witnesses would cosign; the deletion itself is visible
+> only to whoever holds the cosigned head. For high assurance use
+> `--submit-every 1`: each event then waits for a witnessing round (an
+> independent test measured 0.22–0.6 s per event, and a tool call is two
+> events). Isolation from the agent (a separate OS account for the
+> recorder) is not provided by this setup.
 
 An agent built on the Claude Agent SDK gets the same payloads in process,
 with no hook command and no daemon:
@@ -79,7 +107,11 @@ result with it; `"kind"` in the event or `--kind` overrides). Events that
 carry `tool_name`/`tool_input` (and `tool_response` or `output`) without a
 `hook_event_name` are read the generic way. Anything else is recorded
 whole as a memory leaf under `{"profile": "hook.generic v1", "event":
-...}`, so an unexpected shape is still on the record.
+...}`, so an unexpected shape is still on the record. An event canonical
+JSON cannot hold exactly (`NaN` or `Infinity`, which Python's `json`
+accepts, or nesting deeper than 400 levels) is recorded as `{"profile",
+"inexact": <why>, "event_raw": <the text read from stdin>}`, which binds
+the exact input.
 
 Payloads are RFC 8785 canonical JSON, salted per leaf: `log.forget(i)`
 erases one, `log.disclose(i)` reveals one to an auditor, and the daemon's
@@ -89,9 +121,27 @@ erases one, `log.disclose(i)` reveals one to an auditor, and the daemon's
 
 The hook exits 0 whatever happens (daemon missing, socket refused,
 malformed stdin), writing the reason to stderr, so a problem with the
-audit trail never blocks the agent. With `--strict` it exits 2 instead;
-Claude Code then blocks the tool call and shows the model the reason. Use
-`--strict` where an unrecorded action is worse than a stopped one.
+audit trail never blocks the agent: it fails open. With `--strict` it
+exits 2 instead; Claude Code then blocks the tool call and shows the model
+the reason. Use `--strict` where an unrecorded action is worse than a
+stopped one, which is any security use.
+
+Failures are explicit (0.7.3+): a socket path over the OS limit (about
+104–108 bytes, including the daemon's staging name) is reported before
+anything starts; an autostarted daemon's stderr goes to `<socket>.log`
+(mode `0600`, next to the socket), and a daemon that does not come up is
+reported with that path and its last lines (it used to be "did not come
+up within 5s"); and nothing that fails opens the journal, which used to
+append a key binding on every retry. With `--expect-identity <hex>` (hook
+and daemon) nothing is recorded under any other identity: the daemon
+refuses a journal bound to another key, refuses to create a journal (a
+new identity) where the expected one was deleted unless the seed in
+`WITNESS_LOG_IDENTITY_SEED_ENV` is that identity, and the hook refuses a
+running daemon with another identity. The daemon's `submit` op answers
+`ok: true` only when at least `--min-witnesses` (default 2) cosigned;
+`refused` lists the witnesses that answered 422, meaning the journal
+contradicts what they already cosigned (it was rewritten, truncated or
+replaced), and a failed round is logged.
 
 ## The daemon
 
@@ -111,9 +161,19 @@ witness-log-hookd --journal agent.jsonl --socket /run/user/1000/wl.sock \
   0.6.0 the fallback was a socket name directly in the shared temp
   directory, which another local user could bind first). The hook sends
   nothing to a socket file another user owns, nor, on Linux, to a daemon
-  running as another user (`SO_PEERCRED`); it reports "not recorded" and
-  exits 0, or 2 with `--strict`. An explicit `--socket` should be in a
-  directory only you can write to.
+  running as another user (`SO_PEERCRED`). The hook checks the
+  `witness-log-<uid>` directory itself too, before it starts a daemon, so
+  a directory another user created first is reported at once, not after a
+  5-second wait for a daemon that cannot start. Whenever an event is not
+  recorded the hook prints `witness-log-hook: WARNING: this event was not
+  recorded in the audit trail: <why>` on stderr, every time, and exits 0,
+  or 2 with `--strict`. An explicit `--socket` should be in a directory
+  only you can write to.
+- Autostart: the daemon is started from `/` (on POSIX) with
+  `PYTHONSAFEPATH=1` and absolute paths, never from the host's working
+  directory: through 0.7.2 it inherited the project directory, and
+  `python -m` put that first on `sys.path`, so a `tempfile.py` in a
+  cloned repository ran inside the daemon.
 - Journal: `witness_log.open` rules. `WITNESS_LOG_IDENTITY_SEED_ENV` in
   the daemon's environment seals it (the hook passes nothing about keys).
 - Protocol, one JSON object per line: `{"op": "append", "leaf":

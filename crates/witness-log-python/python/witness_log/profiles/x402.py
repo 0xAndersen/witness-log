@@ -58,12 +58,15 @@ def record_receipt(
     account: Optional[str] = None,
     tx_ref: Optional[str] = None,
     mandate: Union[Mapping[str, Any], bytes, str, None] = None,
+    nonce: Optional[str] = None,
 ) -> int:
     """Anchor an x402 settlement response (``{"success", "transaction",
     "network", "payer", ...}``, the ``PAYMENT-RESPONSE`` header body).
     ``chain_id`` defaults to its ``network`` (CAIP-2), ``tx_ref`` to
     ``transaction``, ``account`` to ``<network>:<payer>`` (CAIP-10).
-    ``anchor_url`` is where the transaction can be re-fetched."""
+    ``anchor_url`` is where the transaction can be re-fetched. The response
+    itself is committed, not carried (see ``ap2.record_receipt``); pass the
+    grant's ``nonce`` when it was recorded ``salted=True``."""
     chain = chain_id or _network(settlement, requirements)
     tx = tx_ref or settlement.get("transaction")
     if not tx:
@@ -71,7 +74,7 @@ def record_receipt(
     if account is None and settlement.get("payer"):
         account = f"{chain}:{settlement['payer']}"
     return ap2.record_receipt(
-        log, settlement, chain_id=chain, account=account, tx_ref=str(tx), anchor_url=anchor_url, mandate=mandate, profile="x402"
+        log, settlement, chain_id=chain, account=account, tx_ref=str(tx), anchor_url=anchor_url, mandate=mandate, nonce=nonce, profile="x402"
     )
 
 
