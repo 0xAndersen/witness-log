@@ -171,8 +171,8 @@ func (r *WitnessReceipt) Verify(against *SignedTreeHead) error {
 	if r.TreeSize != against.TreeSize || r.RootHash != against.RootHash {
 		return ErrMismatch
 	}
-	if r.C2SPOrigin != "" {
-		return r.verifyC2SP(against)
+	if r.C2SPOrigin != nil {
+		return r.verifyC2SP(*r.C2SPOrigin, against)
 	}
 	pk, ok := hexN(r.WitnessPubkey, 32)
 	if !ok {
@@ -189,12 +189,12 @@ func (r *WitnessReceipt) Verify(against *SignedTreeHead) error {
 	return nil
 }
 
-func (r *WitnessReceipt) verifyC2SP(against *SignedTreeHead) error {
+func (r *WitnessReceipt) verifyC2SP(origin string, against *SignedTreeHead) error {
 	signer, ok := hexN(against.SignerPubkey, 32)
 	if !ok {
 		return ErrMalformed
 	}
-	if r.C2SPOrigin != CanonicalOrigin(signer) {
+	if origin != CanonicalOrigin(signer) {
 		return ErrNonCanonicalOrigin
 	}
 	if r.WitnessedAtMs%1000 != 0 {
@@ -206,7 +206,7 @@ func (r *WitnessReceipt) verifyC2SP(against *SignedTreeHead) error {
 	}
 	var root Hash
 	copy(root[:], rootB)
-	cp := Checkpoint{Origin: r.C2SPOrigin, TreeSize: r.TreeSize, RootHash: root}
+	cp := Checkpoint{Origin: origin, TreeSize: r.TreeSize, RootHash: root}
 	body, err := cp.NoteText()
 	if err != nil {
 		return ErrMalformed

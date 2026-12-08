@@ -169,8 +169,8 @@ witnesses. Three ways to grow it:
 
 - `--identity`: the key you expected, from somewhere the log's operator does not control.
 - `--directory`: *your* list. Never the dossier's.
-- `--subject-org`: the organisation that operates the log you are checking. Its own witnesses then never count as independent of it. Without it, an operator that also runs a witness in your directory counts as one of its own two independent operators. Since 0.6.0.
+- `--subject-org`: the organisation that operates the log you are checking. Its own witnesses then never count as independent of it, and since 0.7.3 they are not part of the majority a split-view-resistant dossier needs either. Without it, an operator that also runs a witness in your directory counts as one of its own two independent operators. Since 0.6.0.
 - `--min-witnesses`: an absolute count (3 is a sensible floor), and above half your directory if you want the gate itself to resist a split view. Since 0.5.0 `verify` exits 11 for a WITNESSED dossier whose cosigners are not a strict majority of your directory, whatever gate you set; `--allow-sub-majority` accepts it as 0 ([RFC-0002](https://github.com/0xAndersen/witness-log/blob/main/docs/rfcs/RFC-0002-verdict-strictness-and-INVALID.md)).
 - `--known-head <size>:<root>`: a head you saw earlier for this identity (a receipt you kept). A dossier that no longer reproduces it is DIVERGED, exit 30.
 - Two independent operators: enforced by the verdict, not optional.
-- Freshness: `quorum.newest_trusted_witness_ms`, not the checkpoint's own timestamp.
+- Freshness: the witnesses' times, not the checkpoint's own timestamp, and not one witness's alone: `quorum.newest_trusted_witness_ms` is the newest of any counted receipt, the log operator's own witness included. `WitnessPolicy` judges staleness by the k-th newest independent operator's receipt (k = its `min_independent_operators`); a script reading `--json` should do the same from the receipts.

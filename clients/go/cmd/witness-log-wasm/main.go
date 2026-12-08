@@ -141,9 +141,10 @@ func receiptRows(d *witnesslog.Dossier, trusted *witnesslog.Directory) []map[str
 			sigErr = err.Error()
 		}
 		kind := "native"
-		if r.C2SPOrigin != "" {
+		// Present, "" included, is a C2SP receipt (as Verify reads it).
+		if r.C2SPOrigin != nil {
 			kind = "c2sp-cosignature"
-			origin = r.C2SPOrigin
+			origin = *r.C2SPOrigin
 		}
 		row := map[string]any{
 			"witness_pubkey": r.WitnessPubkey, "tree_size": r.TreeSize, "root_hash": r.RootHash,

@@ -22,7 +22,7 @@ import (
 const (
 	MaxFleetEntryBytes        = 4096
 	MaxFleetNoteTextBytes     = 1024
-	MaxFleetNoteBytes         = 64 * 1024
+	MaxFleetNoteBytes         = MaxNoteBytes
 	MaxFleetNoteSignatures    = 64
 	MaxInclusionProofHashes   = 64
 	fleetAnchorStatusIgnored  = "ignored"

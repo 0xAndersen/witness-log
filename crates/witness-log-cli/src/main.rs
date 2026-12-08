@@ -1435,7 +1435,7 @@ fn run_verify(opts: &Options) -> ExitCode {
             );
         } else if code == exit::SPLIT_VIEW_UNSAFE {
             println!(
-                "Exit 11: WITNESSED, but not by a strict majority of your directory (strict is the default since 0.5.0; see the split-view warning above). --allow-sub-majority accepts this as exit 0."
+                "Exit 11: WITNESSED, but not by a strict majority of your directory, or of the witnesses the log's operator does not run (strict is the default since 0.5.0; see the split-view warning above). --allow-sub-majority accepts this as exit 0."
             );
         } else {
             println!(
@@ -1683,6 +1683,16 @@ fn render_text(
                 println!(
                     "\u{26A0} Split view possible: {direct} of {} directory witnesses cosigned this log directly, not a majority. The {fleet_only} that cosigned only the fleet log committed to the fleet log's head, not to this agent's, so they would not refuse a conflicting checkpoint of this agent; it would be recorded in a fleet log instead.",
                     result.total_directory_witnesses,
+                );
+            } else if result.meets_count_threshold
+                && !result.split_view_resistant
+                && 2 * result.valid_receipts > result.total_directory_witnesses
+            {
+                // A majority of the directory, but not of the witnesses the
+                // log's own operator does not run (SPEC.md §9.2).
+                println!(
+                    "\u{26A0} Split view possible: {} of {} directory witnesses cosigned, a majority only with the log operator's own witnesses. They would cosign a conflicting history too, and the witnesses it does not run cosigned no majority of themselves: a conflicting history cosigned by the operator's witnesses and the rest would also pass this gate, and no independent witness would see both.",
+                    result.valid_receipts, result.total_directory_witnesses,
                 );
             } else if result.meets_count_threshold && !result.split_view_resistant {
                 println!(

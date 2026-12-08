@@ -42,16 +42,20 @@ type SignedTreeHead struct {
 }
 
 // WitnessReceipt is a witness's signed statement that it saw a checkpoint
-// (SPEC.md §7). When C2SPOrigin is set the receipt carries a
-// c2sp.org/tlog-cosignature rather than a native receipt signature, and
-// the signed message is reconstructed from the checkpoint fields (§9.3).
+// (SPEC.md §7). When C2SPOrigin is present (non-nil, the empty string
+// included) the receipt carries a c2sp.org/tlog-cosignature rather than a
+// native receipt signature, and the signed message is reconstructed from
+// the checkpoint fields (§9.3). JSON null and an absent field are the
+// native receipt. Through 0.7.2 this was a string and "" read as native,
+// where the reference and TypeScript verifiers read it as a C2SP receipt
+// with an empty (so wrong) origin (outside audit of 0.7.2, F5).
 type WitnessReceipt struct {
-	WitnessPubkey string `json:"witness_pubkey"`
-	TreeSize      uint64 `json:"tree_size"`
-	RootHash      string `json:"root_hash"`
-	WitnessedAtMs uint64 `json:"witnessed_at_ms"`
-	Signature     string `json:"signature"`
-	C2SPOrigin    string `json:"c2sp_origin,omitempty"`
+	WitnessPubkey string  `json:"witness_pubkey"`
+	TreeSize      uint64  `json:"tree_size"`
+	RootHash      string  `json:"root_hash"`
+	WitnessedAtMs uint64  `json:"witnessed_at_ms"`
+	Signature     string  `json:"signature"`
+	C2SPOrigin    *string `json:"c2sp_origin,omitempty"`
 }
 
 // WitnessEntry is one row of a witness directory.

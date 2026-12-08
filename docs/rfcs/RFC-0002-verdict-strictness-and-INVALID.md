@@ -42,7 +42,12 @@ saying WITNESSED with exit 0 when a careful reader would not:
 - WITNESSED additionally requires `split_view_resistant` (the valid
   receipts from distinct trusted witnesses are a strict majority of the
   trusted directory: `2 × valid_receipts > total_directory_witnesses`),
-  unless `--allow-sub-majority` is also given.
+  unless `--allow-sub-majority` is also given. Since 0.7.3, when the
+  subject is known (`--subject-org`, or the log's key listed in the
+  directory) the receipts from witnesses it does not run must also be a
+  strict majority of the directory witnesses it does not run: the
+  subject's own witnesses would cosign a conflicting history too (outside
+  audit of 0.7.2, F1; SPEC.md §9.2).
 - When every other condition for WITNESSED holds but the majority does
   not, the verdict is still WITNESSED in the report (nothing about the
   cryptography changed) but the **exit code is 11**, and the report's

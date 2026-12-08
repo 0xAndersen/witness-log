@@ -18,6 +18,11 @@ const (
 	SigTypeCosignatureV1  uint8 = 0x04
 	maxNoteSignatures           = 64
 	CanonicalOriginPrefix       = "witness-log/"
+	// MaxNoteBytes bounds a signed note read as a checkpoint (each note of
+	// an equivocation proof, a fleet anchor's fleet checkpoint): room for a
+	// 1 KiB body and 64 signature lines. Checked before parsing, as the
+	// reference's tlog_witness::MAX_NOTE_BYTES.
+	MaxNoteBytes = 64 * 1024
 )
 
 // C2SP parsing errors.
@@ -75,9 +80,12 @@ func (k VerifierKey) Encode() string {
 
 // ParseVerifierKey splits at the first two '+' separators (the base64
 // payload routinely contains '+' of its own).
+// The name must be a valid key name and the key ID the hash of the name,
+// type and key (as golang.org/x/mod/sumdb/note's NewVerifier and the
+// reference require); through 0.7.2 any 4 bytes were accepted.
 func ParseVerifierKey(s string) (VerifierKey, error) {
 	parts := strings.SplitN(s, "+", 3)
-	if len(parts) != 3 || parts[0] == "" {
+	if len(parts) != 3 || !ValidKeyName(parts[0]) {
 		return VerifierKey{}, ErrMalformedVkey
 	}
 	idB, err := hex.DecodeString(parts[1])
@@ -90,6 +98,9 @@ func ParseVerifierKey(s string) (VerifierKey, error) {
 	}
 	k := VerifierKey{Name: parts[0], SigType: material[0], PublicKey: material[1:]}
 	copy(k.ID[:], idB)
+	if KeyID(k.Name, k.SigType, k.PublicKey) != k.ID {
+		return VerifierKey{}, ErrMalformedVkey
+	}
 	return k, nil
 }
 
@@ -169,36 +180,36 @@ func checkNoteCharacters(s string) error {
 
 // ParseC2SPNote parses a signed note. The text is everything before the
 // LAST blank line that has content after it; every non-empty line after
-// it is a signature line.
+// it is a signature line (blank lines after the last one are tolerated),
+// and the note must end with a newline, as signed-note ends every
+// signature line with one. Linear in the note's length: through 0.7.2
+// every blank line rescanned the rest of the note (outside audit of 0.7.2,
+// F2), and a note without its final newline was accepted.
 func ParseC2SPNote(raw string) (*SignedNote, error) {
 	if err := checkNoteCharacters(raw); err != nil {
 		return nil, err
 	}
-	lines := strings.Split(raw, "\n")
-	sep := -1
-	for i, line := range lines {
-		if line != "" {
-			continue
-		}
-		hasContentAfter := false
-		for _, l := range lines[i+1:] {
-			if l != "" {
-				hasContentAfter = true
-				break
-			}
-		}
-		if hasContentAfter {
-			sep = i
-		}
-	}
-	if sep < 0 {
+	// Trailing newlines are no separator. In what is left (which ends in a
+	// non-empty line), the separator is the last "\n\n" -- the text runs
+	// through its first byte -- or a leading "\n" (a blank first line,
+	// whose text is the lone newline), as in the reference.
+	body := strings.TrimRight(raw, "\n")
+	if body == "" {
 		return nil, ErrMissingSeparator
 	}
-	note := &SignedNote{Text: strings.Join(lines[:sep], "\n") + "\n"}
-	for _, line := range lines[sep+1:] {
-		if line == "" {
-			continue
-		}
+	var text, block string
+	if at := strings.LastIndex(body, "\n\n"); at >= 0 {
+		text, block = body[:at+1], body[at+2:]
+	} else if strings.HasPrefix(body, "\n") {
+		text, block = "\n", body[1:]
+	} else {
+		return nil, ErrMissingSeparator
+	}
+	if !strings.HasSuffix(raw, "\n") {
+		return nil, fmt.Errorf("%w: the last signature line has no final newline", ErrMalformedSignature)
+	}
+	note := &SignedNote{Text: text}
+	for _, line := range strings.Split(block, "\n") {
 		if len(note.Signatures) >= maxNoteSignatures {
 			return nil, fmt.Errorf("%w: more than %d signature lines", ErrMalformedSignature, maxNoteSignatures)
 		}

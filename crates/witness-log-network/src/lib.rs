@@ -20,10 +20,13 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 pub mod fleet;
+mod label;
+mod label_folding;
 pub mod tlog_witness;
+pub use label::{is_label_white_space, unfoldable_label_char};
 
 use witness_log_core::identity::{KeyBindingStatement, RevocationStatement};
 use witness_log_core::leaf::Leaf;
@@ -272,11 +275,16 @@ fn normalize_hex(s: &str) -> String {
 /// `str.split` also splits on U+001C..U+001F and JavaScript's `\s` also
 /// matches U+FEFF, and either difference let an operator's own witnesses
 /// count as independent again (audit of the subject_org surfaces, 0.6.2).
+///
+/// The White_Space set and the lowercasing are the pinned Unicode 17.0
+/// tables of SPEC.md §7 (`spec/label-folding/`), not the toolchain's: with
+/// those, the answer depended on the Unicode version of whatever compiled
+/// the verifier, and Go (Unicode 15.0) disagreed with Rust and TypeScript
+/// (17.0) about labels with characters added since (outside audit of 0.7.2,
+/// addendum B). On a Unicode 17.0 toolchain this is exactly
+/// `split_whitespace`, `join(" ")`, `to_lowercase`, as through 0.7.2.
 pub fn normalize_label(s: &str) -> String {
-    s.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    label::fold(s)
 }
 
 fn operator_key(w: &WitnessEntry) -> String {
@@ -615,7 +623,24 @@ pub struct QuorumResult {
     /// carry `witnessed_at_ms` from independent parties (once scored
     /// against a trusted directory), which actually carries evidentiary
     /// weight. See the pre-launch review, finding 23.
+    ///
+    /// It is the newest time of ANY counted receipt, the subject's own
+    /// witnesses and project-operated ones included, so one witness
+    /// decides it. [`WitnessPolicy`]'s staleness check reads
+    /// `independent_witness_times_ms` instead.
     pub newest_trusted_witness_ms: Option<u64>,
+    /// For each independent operator that cosigned (those in
+    /// `independent_operators_represented`), the newest `witnessed_at_ms`
+    /// among its counted keys; sorted newest first. The k-th entry is the
+    /// latest time by which k independent operators had each seen this
+    /// head, which is what [`WitnessPolicy::evaluate`] judges staleness
+    /// by (k = its `min_independent_operators`). Through 0.7.2 it used
+    /// `newest_trusted_witness_ms`, so a fresh receipt from the subject's
+    /// own witness made a week-old head pass a 10-minute maximum age
+    /// (outside audit of 0.7.2, F3). Not serialized: `verify --json`
+    /// output is unchanged, and empty in a `QuorumResult` read from JSON.
+    #[serde(skip)]
+    pub independent_witness_times_ms: Vec<u64>,
 }
 
 /// Evaluate a batch of receipts against a checkpoint. `threshold_fraction`
@@ -721,6 +746,19 @@ fn score_attestations(
         .iter()
         .find(|w| normalize_hex(&w.pubkey) == normalize_hex(&sth.signer_pubkey))
         .map(operator_key);
+    // A witness run by the subject: the operator of the log's own key when
+    // the directory lists it (its operator bucket, so the project-operated
+    // bucket when that key is a project witness), or the declared
+    // `subject_org`. Such a witness never counts as independent (below),
+    // and, when a subject is known at all, it is outside the majority
+    // behind `split_view_resistant`: the split-view argument needs the
+    // witness two histories share to be honest, and the subject's own
+    // witness would cosign both (outside audit of 0.7.2, F1).
+    let subject_known = subject_operator.is_some() || declared_subject.is_some();
+    let run_by_subject = |w: &WitnessEntry| {
+        subject_operator.as_deref() == Some(operator_key(w).as_str())
+            || declared_subject.as_deref() == Some(normalize_label(&w.operator_org).as_str())
+    };
     let mut operators = HashSet::new();
     let mut compute_providers = HashSet::new();
     // Distinct witness keys actually counted. A HashSet, not a counter:
@@ -743,6 +781,11 @@ fn score_attestations(
     let mut fleet_keys: HashSet<String> = HashSet::new();
     let mut direct_independent: HashSet<String> = HashSet::new();
     let mut fleet_independent: HashSet<String> = HashSet::new();
+    // Direct keys whose directory entry is not run by the subject.
+    let mut direct_not_subject: HashSet<String> = HashSet::new();
+    // Per independent operator, the newest time among its counted keys
+    // (each key's time as for `newest_trusted_witness_ms`).
+    let mut independent_times: HashMap<String, u64> = HashMap::new();
 
     for (key, witnessed_at_ms, path) in attestations {
         // Only a receipt from a key actually present in the TRUSTED
@@ -774,11 +817,18 @@ fn score_attestations(
         if let Some(op) = &independent_op {
             path_independent.insert(op.clone());
         }
+        if path == AttestationPath::Direct && !run_by_subject(entry) {
+            direct_not_subject.insert(key.clone());
+        }
         if !counted_keys.insert(key) {
             continue; // already counted this witness key once
         }
         operators.insert(operator_key(entry));
         if let Some(op) = independent_op {
+            let t = independent_times
+                .entry(op.clone())
+                .or_insert(witnessed_at_ms);
+            *t = (*t).max(witnessed_at_ms);
             independent_operators.insert(op);
         }
         compute_providers
@@ -793,6 +843,22 @@ fn score_attestations(
     }
 
     let valid = counted_keys.len();
+    // The strict majority behind `split_view_resistant`: the direct keys
+    // are a strict majority of the directory, as through 0.7.2, and, when
+    // a subject is known, also of the witnesses not run by it:
+    // 2 x (direct keys not run by the subject) > (directory witnesses not
+    // run by the subject). Both, so that naming the subject can only take
+    // resistance away, never grant it (SPEC.md §9.1: subject_org only ever
+    // lowers a result).
+    let mut split_view_resistant = 2 * direct_keys.len() > directory.witnesses.len();
+    if subject_known {
+        let not_subject = directory
+            .witnesses
+            .iter()
+            .filter(|w| !run_by_subject(w))
+            .count();
+        split_view_resistant &= 2 * direct_not_subject.len() > not_subject;
+    }
     let total = directory.witnesses.len().max(1);
     let quorum_fraction = valid as f64 / total as f64;
     let distinct_operators_in_directory = directory.distinct_operator_count().max(1);
@@ -830,9 +896,13 @@ fn score_attestations(
         },
         meets_count_threshold: quorum_fraction >= threshold_fraction,
         count_gate: format!("fraction >= {threshold_fraction}"),
-        // Direct keys only; with no fleet attestations this is `valid`.
-        split_view_resistant: 2 * direct_keys.len() > directory.witnesses.len(),
+        split_view_resistant,
         newest_trusted_witness_ms,
+        independent_witness_times_ms: {
+            let mut v: Vec<u64> = independent_times.into_values().collect();
+            v.sort_unstable_by(|a, b| b.cmp(a));
+            v
+        },
     };
     (quorum, paths)
 }
@@ -2175,14 +2245,18 @@ impl WitnessPolicy {
     ///
     /// `self_asserted_checkpoint_timestamp_ms` is `checkpoint.timestamp_ms`
     /// — set and signed by the party being verified, and named
-    /// accordingly. When the report has a quorum with at least one
-    /// witness-corroborated timestamp, staleness is evaluated against
-    /// THAT instead, since it carries actual evidentiary weight; a
-    /// dishonest operator cannot backdate or forward-date a timestamp
-    /// countersigned by an independent third party. The self-asserted
-    /// checkpoint timestamp is used only as a fallback when no such
-    /// corroboration exists, and the resulting error message says so.
-    /// See the pre-launch review, finding 23.
+    /// accordingly. When the report's quorum has receipts from at least
+    /// k = max(1, `min_independent_operators`) independent operators,
+    /// staleness is evaluated against the k-th newest of their times
+    /// (each operator's newest receipt;
+    /// `QuorumResult::independent_witness_times_ms`) instead, since it
+    /// carries actual evidentiary weight: a dishonest operator cannot
+    /// backdate or forward-date a timestamp countersigned by independent
+    /// third parties, and no one witness, nor the subject's own or a
+    /// project-operated one, decides it. The self-asserted checkpoint
+    /// timestamp is used only as a fallback when no such corroboration
+    /// exists, and the resulting error message says so. See the
+    /// pre-launch review, finding 23, and the outside audit of 0.7.2, F3.
     pub fn evaluate(
         &self,
         report: &DossierReport,
@@ -2203,15 +2277,19 @@ impl WitnessPolicy {
             ));
         }
         if let Some(max_age) = self.max_checkpoint_age_ms {
+            let k = self.min_independent_operators.max(1);
             let witness_corroborated_ms = report
                 .quorum
                 .as_ref()
-                .and_then(|q| q.newest_trusted_witness_ms);
+                .and_then(|q| q.independent_witness_times_ms.get(k - 1).copied());
             let (reference_ms, basis) = match witness_corroborated_ms {
-                Some(ts) => (ts, "witness-corroborated"),
+                Some(ts) => (ts, "witness-corroborated".to_string()),
                 None => (
                     self_asserted_checkpoint_timestamp_ms,
-                    "self-asserted (no witness-corroborated timestamp available)",
+                    format!(
+                        "self-asserted (no witness-corroborated timestamp available: fewer \
+                         than {k} independent operator(s) cosigned)"
+                    ),
                 ),
             };
             let age = now_ms.saturating_sub(reference_ms);
@@ -2309,6 +2387,7 @@ mod policy_tests {
                 count_gate: String::new(),
                 split_view_resistant: false,
                 newest_trusted_witness_ms: if valid == 0 { None } else { Some(0) },
+                independent_witness_times_ms: vec![0; valid.saturating_sub(proj)],
             })
         };
         DossierReport {
@@ -2363,6 +2442,7 @@ mod policy_tests {
         // ancient. The operator's self-asserted checkpoint timestamp claims
         // to be very recent (699_999ms, 1ms before now).
         report.quorum.as_mut().unwrap().newest_trusted_witness_ms = Some(0);
+        report.quorum.as_mut().unwrap().independent_witness_times_ms = vec![0, 0, 0];
         let now = 700_000;
         let self_asserted_but_lying = 699_999; // operator claims "just now"
         let err = policy
@@ -2386,6 +2466,7 @@ mod policy_tests {
         let policy = WitnessPolicy::production();
         let mut report = mock_report(Verdict::Witnessed, 3, 0.75, 0.67, 0);
         report.quorum.as_mut().unwrap().newest_trusted_witness_ms = None;
+        report.quorum.as_mut().unwrap().independent_witness_times_ms = vec![];
         let stale_self_asserted = 0; // ancient
         let now = 700_000;
         let err = policy
@@ -3333,14 +3414,22 @@ impl Dossier {
 /// How two checkpoints from the same identity relate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckpointRelation {
-    /// `later` is a strict extension of `earlier`, proven by consistency
-    /// proof. Nothing was removed or altered.
+    /// The larger checkpoint is a strict extension of the smaller one,
+    /// proven by consistency proof. Nothing was removed or altered. This
+    /// holds whatever the timestamps say: an honest log signs an earlier
+    /// head with the current time (`WitnessLog::checkpoint_at`), and a
+    /// clock can step back, so a smaller head with a later timestamp that
+    /// the proof shows is a prefix of the larger one is `Extends`, not
+    /// `Rollback` (outside audit of 0.7.2, F4).
     Extends,
     /// Same size, same root: two copies of one checkpoint.
     Identical,
-    /// The newer checkpoint (by timestamp) has a SMALLER tree. A log
-    /// cannot un-append, so this is evidence of a restore-from-backup or
-    /// deliberate rollback.
+    /// The newer checkpoint (by timestamp) has a SMALLER tree, and no
+    /// supplied consistency proof shows it is a prefix of the larger one.
+    /// A log cannot un-append, so this is evidence of a
+    /// restore-from-backup or deliberate rollback -- or of a head signed
+    /// late or a clock stepped back, which a consistency proof from the
+    /// smaller tree to the larger settles as `Extends`.
     Rollback,
     /// Same size, different root — two incompatible histories at the
     /// same length. Equivocation.
@@ -3364,7 +3453,10 @@ pub enum CheckpointRelation {
 /// that matter. `proof` is a consistency proof from the smaller tree to
 /// the larger, if the caller has one (e.g. from
 /// `WitnessLog::consistency_proof`); without it, `Extends` cannot be
-/// claimed and the result is `Unproven`.
+/// claimed and the result is `Unproven` (or `Rollback` when the smaller
+/// tree carries the strictly later timestamp). With a proof that verifies,
+/// the result is `Extends` in either timestamp order: a proven prefix is
+/// never reported as a rollback.
 pub fn compare_checkpoints(
     a: &SignedTreeHead,
     b: &SignedTreeHead,
@@ -3398,27 +3490,42 @@ pub fn compare_checkpoints(
             CheckpointRelation::Diverged
         };
     }
-    if later.tree_size < earlier.tree_size {
-        return CheckpointRelation::Rollback;
-    }
-    // later is larger: must prove it extends earlier.
-    let Some(p) = proof else {
-        return CheckpointRelation::Unproven;
+    let (smaller, larger) = if earlier.tree_size < later.tree_size {
+        (earlier, later)
+    } else {
+        (later, earlier)
     };
-    let (Ok(r1), Ok(r2)) = (
-        hex::decode(&earlier.root_hash),
-        hex::decode(&later.root_hash),
-    ) else {
-        return CheckpointRelation::Unproven;
-    };
-    let (Ok(r1), Ok(r2)) = (<[u8; 32]>::try_from(r1), <[u8; 32]>::try_from(r2)) else {
-        return CheckpointRelation::Unproven;
-    };
-    if witness_log_core::merkle::verify_consistency(earlier.tree_size, &r1, later.tree_size, &r2, p)
-    {
-        CheckpointRelation::Extends
+    // The larger tree must be proven to extend the smaller. When it
+    // carries the earlier timestamp, failing that is a rollback; a proof
+    // that verifies settles it either way (F4: a head signed late by an
+    // honest log, or a clock stepped back, is not a rollback).
+    let not_proven = if later.tree_size < earlier.tree_size {
+        CheckpointRelation::Rollback
     } else {
         CheckpointRelation::Unproven
+    };
+    let Some(p) = proof else {
+        return not_proven;
+    };
+    let (Ok(r1), Ok(r2)) = (
+        hex::decode(&smaller.root_hash),
+        hex::decode(&larger.root_hash),
+    ) else {
+        return not_proven;
+    };
+    let (Ok(r1), Ok(r2)) = (<[u8; 32]>::try_from(r1), <[u8; 32]>::try_from(r2)) else {
+        return not_proven;
+    };
+    if witness_log_core::merkle::verify_consistency(
+        smaller.tree_size,
+        &r1,
+        larger.tree_size,
+        &r2,
+        p,
+    ) {
+        CheckpointRelation::Extends
+    } else {
+        not_proven
     }
 }
 

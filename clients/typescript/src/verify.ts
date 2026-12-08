@@ -25,6 +25,7 @@
  */
 import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } from "node:crypto";
 import { EXIT_CODES, type Verdict } from "./cli.js";
+import { normalizeLabel } from "./label.js";
 import {
   echo,
   hasUnpairedSurrogate,
@@ -571,7 +572,7 @@ export function leafCanonicalBytes(leaf: Leaf): Uint8Array {
     else parts.push(new Uint8Array([0]));
   };
   const optTag = (v: string | null | undefined, table: Record<string, number>) => {
-    if (v !== undefined && v !== null && v in table) parts.push(new Uint8Array([1, table[v]]));
+    if (v !== undefined && v !== null && Object.hasOwn(table, v)) parts.push(new Uint8Array([1, table[v]]));
     else parts.push(new Uint8Array([0]));
   };
   if (leaf.leaf_type === LEAF_TYPES.HandoffAttestation) {
@@ -730,14 +731,14 @@ export function validateLeaf(leaf: Leaf, expectedIndex: number): string | null {
       break;
     case LEAF_TYPES.HandoffAttestation:
       e =
-        need(present(leaf.handoff_direction) && leaf.handoff_direction! in HANDOFF_DIRECTION_TAG, "handoff_direction") ??
+        need(present(leaf.handoff_direction) && Object.hasOwn(HANDOFF_DIRECTION_TAG, leaf.handoff_direction!), "handoff_direction") ??
         need(present(leaf.counterparty_pubkey), "counterparty_pubkey") ??
         need(present(leaf.handoff_state_hash), "handoff_state_hash");
       break;
     case LEAF_TYPES.AuthorizationEvent:
       e =
         need(
-          present(leaf.authorization_event_kind) && leaf.authorization_event_kind! in AUTH_KIND_TAG,
+          present(leaf.authorization_event_kind) && Object.hasOwn(AUTH_KIND_TAG, leaf.authorization_event_kind!),
           "authorization_event_kind",
         ) ??
         need(present(leaf.counterparty_pubkey), "counterparty_pubkey") ??
@@ -915,6 +916,13 @@ const EM_DASH = "\u2014";
 const SIG_TYPE_ED25519 = 0x01;
 /** As the reference and Go verifiers (signed-note: at least 16; 64 bounds hostile input). */
 const MAX_NOTE_SIGNATURES = 64;
+/**
+ * Largest signed note read as a checkpoint (each note of an equivocation
+ * proof, a fleet anchor's fleet checkpoint), in UTF-8 bytes: room for a 1 KiB
+ * body and 64 signature lines. Checked before parsing, as the reference's
+ * tlog_witness::MAX_NOTE_BYTES and Go's MaxNoteBytes.
+ */
+const MAX_NOTE_BYTES = 64 * 1024;
 
 /**
  * Unicode White_Space, exactly: what Rust's `char::is_whitespace` and Go's
@@ -923,7 +931,6 @@ const MAX_NOTE_SIGNATURES = 64;
  * heads parse differently here (security review of 0.5.0, F10/F12).
  */
 const WHITE_SPACE = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
-const WHITE_SPACE_RUN = new RegExp(`[${WHITE_SPACE}]+`);
 const WHITE_SPACE_TRIM = new RegExp(`^[${WHITE_SPACE}]+|[${WHITE_SPACE}]+$`, "g");
 const INVALID_KEY_NAME = new RegExp(`[+${WHITE_SPACE}]`);
 
@@ -948,21 +955,44 @@ interface NoteSignature {
   signature: Uint8Array;
 }
 
-/** A c2sp.org/signed-note: the text (with its final newline) and its signature lines. Null if malformed. */
+/**
+ * A c2sp.org/signed-note: the text (with its final newline) and its signature
+ * lines. Null if malformed. The text is everything before the LAST blank line
+ * that has content after it; every non-empty line after it is a signature line
+ * (blank lines after the last one are tolerated); the note must end with a
+ * newline, as signed-note ends every signature line with one. Linear in the
+ * note's length: through 0.7.2 every blank line rescanned and copied the rest
+ * of the note (outside audit of 0.7.2, F2), and a note without its final
+ * newline was accepted. The reference and Go verifiers apply the same rule.
+ */
 function parseSignedNote(raw: string): { text: string; signatures: NoteSignature[] } | null {
-  for (const ch of raw) {
-    const c = ch.codePointAt(0)!;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
     if (c < 0x20 && c !== 0x0a) return null;
   }
-  const lines = raw.split("\n");
-  let sep = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i] === "" && lines.slice(i + 1).some((l) => l !== "")) sep = i;
+  // Trailing newlines are no separator. In what is left (which ends in a
+  // non-empty line), the separator is the last "\n\n" -- the text runs
+  // through its first character -- or a leading "\n" (a blank first line,
+  // whose text is the lone newline), as in the reference.
+  let end = raw.length;
+  while (end > 0 && raw.charCodeAt(end - 1) === 0x0a) end--;
+  if (end === 0) return null;
+  const body = raw.slice(0, end);
+  let text: string;
+  let block: string;
+  const at = body.lastIndexOf("\n\n");
+  if (at >= 0) {
+    text = body.slice(0, at + 1);
+    block = body.slice(at + 2);
+  } else if (body.startsWith("\n")) {
+    text = "\n";
+    block = body.slice(1);
+  } else {
+    return null;
   }
-  if (sep < 0) return null;
+  if (end === raw.length) return null; // no final newline
   const signatures: NoteSignature[] = [];
-  for (const line of lines.slice(sep + 1)) {
-    if (line === "") continue;
+  for (const line of block.split("\n")) {
     if (signatures.length >= MAX_NOTE_SIGNATURES) return null;
     if (!line.startsWith(EM_DASH + " ")) return null;
     const rest = line.slice(EM_DASH.length + 1);
@@ -976,7 +1006,7 @@ function parseSignedNote(raw: string): { text: string; signatures: NoteSignature
     signatures.push({ name, keyId: payload.slice(0, 4), signature: payload.slice(4) });
   }
   if (signatures.length === 0) return null;
-  return { text: lines.slice(0, sep).join("\n") + "\n", signatures };
+  return { text, signatures };
 }
 
 function strictBase64(s: string): Uint8Array | null {
@@ -1002,6 +1032,8 @@ function identityFromCanonicalOrigin(origin: string): string | null {
 
 /** Origin, size and root of a checkpoint note whose Ed25519 signature by `name`/`pubkeyHex` verifies; null otherwise. */
 function verifiedCheckpoint(raw: string, name: string, pubkeyHex: string): { origin: string; size: string; root: string } | null {
+  // UTF-16 length bounds the UTF-8 length from below, so this skips the count for most notes.
+  if (raw.length > MAX_NOTE_BYTES || Buffer.byteLength(raw, "utf8") > MAX_NOTE_BYTES) return null;
   const note = parseSignedNote(raw);
   if (note === null) return null;
   const id = noteKeyId(name, SIG_TYPE_ED25519, hexToBytes(pubkeyHex));
@@ -1133,15 +1165,7 @@ export function parseKnownHead(h: KnownHead | string): KnownHead {
 
 // ---------------------------------------------------------------- quorum
 
-/**
- * The reference's `normalize_label`, exactly: split on Unicode White_Space
- * runs, join with one space, then Unicode full default lowercasing
- * (`toLowerCase` applies SpecialCasing, Final_Sigma included, as Rust's
- * `str::to_lowercase` does). spec/SPEC.md §7.
- */
-function normalizeLabel(s: string): string {
-  return s.split(WHITE_SPACE_RUN).filter((x) => x !== "").join(" ").toLowerCase();
-}
+
 
 function operatorKey(w: WitnessEntry): string {
   return w.is_project_operated ? PROJECT_OPERATED_BUCKET : normalizeLabel(w.operator_org ?? "");
@@ -1192,6 +1216,15 @@ function scoreAttestations(
   const subjectEntry = directory.witnesses.find((w) => w.pubkey.toLowerCase() === signer);
   const subjectOperator = subjectEntry ? operatorKey(subjectEntry) : undefined;
   const declaredSubject = subjectOrg === undefined ? undefined : normalizeLabel(subjectOrg) || undefined;
+  // Run by the subject: the operator of the log's own key when the directory
+  // lists it (its operator bucket), or the declared subject_org. Such a witness
+  // never counts as independent, and when a subject is known it is outside the
+  // majority behind split_view_resistant (outside audit of 0.7.2, F1).
+  const subjectKnown = subjectOperator !== undefined || declaredSubject !== undefined;
+  const runBySubject = (w: WitnessEntry) =>
+    (subjectOperator !== undefined && subjectOperator === operatorKey(w)) ||
+    (declaredSubject !== undefined && declaredSubject === normalizeLabel(w.operator_org ?? ""));
+  const directNotSubject = new Set<string>();
   const operators = new Set<string>();
   const providers = new Set<string>();
   const counted = new Set<string>();
@@ -1213,6 +1246,7 @@ function scoreAttestations(
     }
     (a.fleet ? fleetKeys : directKeys).add(key);
     if (indepOp !== null) (a.fleet ? fleetIndep : directIndep).add(indepOp);
+    if (!a.fleet && !runBySubject(entry)) directNotSubject.add(key);
     if (counted.has(key)) continue;
     counted.add(key);
     operators.add(operatorKey(entry));
@@ -1222,6 +1256,12 @@ function scoreAttestations(
     if (newest === null || a.atMs > newest) newest = a.atMs;
   }
   const valid = counted.size;
+  // The strict majority behind split_view_resistant: of the whole directory,
+  // as through 0.7.2, and, when a subject is known, also of the witnesses not
+  // run by it. Both, so naming the subject never grants resistance.
+  const splitViewResistant =
+    2 * directKeys.size > directory.witnesses.length &&
+    (!subjectKnown || 2 * directNotSubject.size > directory.witnesses.filter((w) => !runBySubject(w)).length);
   const total = Math.max(directory.witnesses.length, 1);
   const opsInDir = Math.max(new Set(directory.witnesses.map(operatorKey)).size, 1);
   const provsInDir = Math.max(new Set(directory.witnesses.map(computeProviderKey)).size, 1);
@@ -1247,7 +1287,7 @@ function scoreAttestations(
     independent_operators_represented: [...independent].sort(),
     meets_count_threshold: fraction >= threshold,
     count_gate: `fraction >= ${threshold}`,
-    split_view_resistant: 2 * directKeys.size > directory.witnesses.length,
+    split_view_resistant: splitViewResistant,
     newest_trusted_witness_ms: newest,
   };
   return { quorum, paths };
@@ -1257,7 +1297,7 @@ function scoreAttestations(
 
 const MAX_FLEET_ENTRY_BYTES = 4096;
 const MAX_FLEET_NOTE_TEXT_BYTES = 1024;
-const MAX_FLEET_NOTE_BYTES = 64 * 1024;
+const MAX_FLEET_NOTE_BYTES = MAX_NOTE_BYTES;
 const MAX_FLEET_NOTE_SIGNATURES = 64;
 const MAX_INCLUSION_PROOF_HASHES = 64;
 const SIG_TYPE_COSIGNATURE_V1 = 0x04;

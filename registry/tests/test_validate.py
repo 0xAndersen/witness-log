@@ -248,6 +248,18 @@ def test_invisible_characters_in_a_label_are_refused(tmp_path, org):
     assert any("invisible or control characters" in p for p in problems), problems
 
 
+@pytest.mark.parametrize("field,label", [("operator_org", "Acme\u0378"),
+                                         ("compute_provider", "cloud \U000e01f0"),
+                                         ("operator_org", "\U0003fffd")])
+def test_unassigned_code_points_in_a_label_are_refused(tmp_path, field, label):
+    # Label folding is pinned to Unicode 17.0 (SPEC.md §7); a code point
+    # unassigned there cannot be folded for certain.
+    _, problems, _ = run(tmp_path, entry(**{field: label}), offline=True)
+    assert any("unassigned in Unicode 17.0" in p for p in problems), problems
+    _, problems, _ = run(tmp_path, entry(operator_org="Acme\ua7cb"), offline=True)
+    assert problems == []
+
+
 def test_international_labels_are_fine(tmp_path):
     files, problems, _ = run(tmp_path, entry(operator_org="株式会社 Ejemplo Ñandú"), offline=True)
     assert problems == []

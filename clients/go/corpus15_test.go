@@ -115,7 +115,7 @@ func TestCorpus15EvidenceAndArgs(t *testing.T) {
 			t.Errorf("%s: quorum %+v, want valid_receipts %v", c.Name, r.Quorum, e.ValidReceipts)
 		}
 	}
-	for _, code := range []int{2, 10, 11, 20, 30, 40} {
+	for _, code := range []int{0, 2, 10, 11, 20, 30, 40} {
 		if !exits[code] {
 			t.Errorf("no case exercises exit %d", code)
 		}

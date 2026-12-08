@@ -311,10 +311,45 @@ func echo(s string) string {
 	return strconv.Quote(s)
 }
 
-// boundMessage is msg unchanged up to 320 runes; otherwise its first 128
-// and last 160 runes around a note of how many bytes were left out (the
-// end of an encoding/json error says what it expected).
+// boundMessage is msg on one line (singleLine) and unchanged otherwise up
+// to 320 runes; longer, its first 128 and last 160 runes around a note of
+// how many bytes were left out (the end of an encoding/json error says
+// what it expected).
 func boundMessage(msg string) string {
+	return singleLine(boundRunes(msg))
+}
+
+// breaksLine: a rune that ends a line or draws on a terminal (C0 controls
+// but tab, DEL, C1 controls, U+2028, U+2029).
+func breaksLine(r rune) bool {
+	return (r < 0x20 && r != '\t') || (r >= 0x7f && r <= 0x9f) || r == 0x2028 || r == 0x2029
+}
+
+// singleLine is s with every rune breaksLine names escaped (\n, \r,
+// \u0085, ...), so that a library message quoting text from a file never
+// spans lines: a caller that prints it cannot be made to print a forged
+// line (outside audit of 0.7.2, Go/TS addendum A).
+func singleLine(s string) string {
+	if strings.IndexFunc(s, breaksLine) < 0 {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case breaksLine(r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func boundRunes(msg string) string {
 	n := utf8.RuneCountInString(msg)
 	if n <= maxMessageRunes {
 		return msg

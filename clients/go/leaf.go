@@ -400,7 +400,7 @@ func (l *Leaf) Validate(expectedIndex uint64) error {
 			sum := sha256.Sum256([]byte(*l.AnchorProofJSON))
 			actual := hex.EncodeToString(sum[:])
 			if actual != *l.AnchorProofHash {
-				return fmt.Errorf("anchor_proof_json does not hash to the committed anchor_proof_hash (committed %s, actual %s); the anchor proof was swapped after the leaf was committed", boundMessage(*l.AnchorProofHash), actual)
+				return fmt.Errorf("anchor_proof_json does not hash to the committed anchor_proof_hash (committed %s, actual %s); the anchor proof was swapped after the leaf was committed", echo(*l.AnchorProofHash), actual)
 			}
 		}
 		if !IsValidAnchorURL(*l.AnchorURL) {

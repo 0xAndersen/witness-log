@@ -159,7 +159,7 @@
         },
         "split_view_unsafe": {
           "type": "boolean",
-          "description": "WITNESSED, but the counted cosigners are not a strict majority of the directory (exit 11 under strict)."
+          "description": "WITNESSED, but not split_view_resistant: the counted direct cosigners are not a strict majority of the directory, or (when the subject is known) those not run by the subject are not a strict majority of the directory witnesses it does not run (exit 11 under strict)."
         },
         "failures": {
           "type": "array",
@@ -398,7 +398,7 @@
         },
         "split_view_resistant": {
           "type": "boolean",
-          "description": "The counted receipts are a strict majority of the directory."
+          "description": "The counted direct receipts are a strict majority of the directory and, when the subject is known (subject_org, or the log's key listed in the directory), those from witnesses not run by the subject are a strict majority of the directory witnesses it does not run (SPEC.md §9.2)."
         },
         "newest_trusted_witness_ms": {
           "type": [

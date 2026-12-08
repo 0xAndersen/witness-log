@@ -84,11 +84,30 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// maxInputBytes is the reference CLI's MAX_INPUT_BYTES: an input larger
+// than 512 MiB is refused (exit 2) rather than read until memory runs out.
+// Through 0.7.2 this verifier read without a limit, and /dev/zero grew it
+// past 5 GB (outside audit of 0.7.2, Go/TS addendum C).
+var maxInputBytes int64 = 512 << 20
+
 func readInput(path string) ([]byte, error) {
-	if path == "-" {
-		return io.ReadAll(os.Stdin)
+	var r io.Reader = os.Stdin
+	if path != "-" {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		r = f
 	}
-	return os.ReadFile(path)
+	raw, err := io.ReadAll(io.LimitReader(r, maxInputBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxInputBytes {
+		return nil, fmt.Errorf("input is larger than %d MiB", maxInputBytes>>20)
+	}
+	return raw, nil
 }
 
 func hasFlag(args []string, flag string) bool {
@@ -378,9 +397,19 @@ func echoArg(v string) string {
 	return strconv.Quote(v)
 }
 
-// oneLine: s with line breaks escaped, for an identity printed in text.
+// oneLine: s with line breaks escaped, for an identity or a message
+// printed in text. NEL, U+2028 and U+2029 are escaped by terminalSafe.
 func oneLine(s string) string {
 	return strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(s)
+}
+
+// hashText: a hash from a dossier as text prints it: up to 128 hex digits
+// as written, anything else quoted and bounded (echoArg).
+func hashText(s string) string {
+	if len(s) > 0 && len(s) <= 128 && strings.Trim(s, "0123456789abcdefABCDEF") == "" {
+		return s
+	}
+	return echoArg(s)
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -514,7 +543,7 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 	code := report.ExitCode(allowSub)
 	if report.SplitViewUnsafe {
 		if code == witnesslog.ExitSplitViewUnsafe {
-			fmt.Fprintln(stdout, "Exit 11: WITNESSED, but not by a strict majority of your directory (strict is the default since 0.5.0). --allow-sub-majority accepts this as exit 0.")
+			fmt.Fprintln(stdout, "Exit 11: WITNESSED, but not by a strict majority of your directory, or of the witnesses the log's operator does not run (strict is the default since 0.5.0). --allow-sub-majority accepts this as exit 0.")
 		} else {
 			fmt.Fprintln(stdout, "Accepted as exit 0 under --allow-sub-majority; a conflicting history could still have been cosigned by the rest of the directory.")
 		}
@@ -561,14 +590,16 @@ func renderText(w io.Writer, path string, r *witnesslog.Report, directoryPinned,
 			q.DistinctComputeProvidersRepresented, q.DistinctComputeProvidersInDirectory,
 			q.ProjectOperatedReceipts, q.SplitViewResistant)
 	}
+	// Library messages are single-line; oneLine again here so that no
+	// message, whatever it quotes from the file, can start a line.
 	for _, f := range r.Failures {
-		fmt.Fprintf(w, "  failed: %s\n", f)
+		fmt.Fprintf(w, "  failed: %s\n", oneLine(f))
 	}
 	for _, c := range r.Contradictions {
-		fmt.Fprintf(w, "  contradiction: %s\n", c)
+		fmt.Fprintf(w, "  contradiction: %s\n", oneLine(c))
 	}
 	for _, u := range r.KnownHeadsUnchecked {
-		fmt.Fprintf(w, "  not checked: %s\n", u)
+		fmt.Fprintf(w, "  not checked: %s\n", oneLine(u))
 	}
 	fmt.Fprintf(w, "\nVerdict: %s\n", r.Verdict)
 }
@@ -634,10 +665,12 @@ func runBind(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "witness-log-verify bind\n  A: %s\n  B: %s\n\n", oneLine(reportedIdentity(a.IdentityPubkey)), oneLine(reportedIdentity(b.IdentityPubkey)))
 	for _, p := range result.Bound {
-		fmt.Fprintf(stdout, "✓ %s bound: A#%d ↔ B#%d  %s\n", p.Kind, p.ALeaf, p.BLeaf, p.Hash)
+		// The hash is the dossiers' own text: hex as it is, anything else
+		// quoted and bounded, never a line of its own.
+		fmt.Fprintf(stdout, "✓ %s bound: A#%d ↔ B#%d  %s\n", p.Kind, p.ALeaf, p.BLeaf, hashText(p.Hash))
 	}
 	for _, f := range result.Failed {
-		fmt.Fprintf(stdout, "✗ %s NOT bound (leaf %d of %s): %s\n", f.Kind, f.Leaf, f.Side, f.Reason)
+		fmt.Fprintf(stdout, "✗ %s NOT bound (leaf %d of %s): %s\n", f.Kind, f.Leaf, f.Side, oneLine(f.Reason))
 	}
 	switch result.ExitCode() {
 	case 0:

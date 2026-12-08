@@ -40,6 +40,16 @@ pub const MAX_PROOF_LINES: usize = 63;
 /// equivocation evidence the same way. Found by independent review.
 pub const MAX_CHECKPOINT_TEXT_BYTES: usize = 1024;
 
+/// Largest signed note (text, blank line and signature lines) read as a
+/// checkpoint: an add-checkpoint request's note, each note of an
+/// equivocation proof, a fleet anchor's fleet checkpoint. Room for a
+/// [`MAX_CHECKPOINT_TEXT_BYTES`] body and 64 signature lines of up to
+/// ~1 KiB each; a WitnessLog checkpoint note with a dozen cosignatures is
+/// under 2 KiB. Checked before the note is parsed, so a hostile note
+/// costs no more than reading its length (outside audit of 0.7.2, F2).
+/// The Go and TypeScript verifiers apply the same bound to evidence.
+pub const MAX_NOTE_BYTES: usize = 64 * 1024;
+
 /// What the witness knows about one log it has cosigned before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownLog {
@@ -375,6 +385,11 @@ impl AddCheckpointRequest {
             consistency_proof.push(h);
         }
 
+        if note_text.len() > MAX_NOTE_BYTES {
+            return Err(WitnessError::Malformed(format!(
+                "checkpoint note larger than {MAX_NOTE_BYTES} bytes"
+            )));
+        }
         let checkpoint_note = SignedNote::parse(note_text)
             .map_err(|e| WitnessError::Malformed(format!("checkpoint note: {e}")))?;
         if checkpoint_note.text.len() > MAX_CHECKPOINT_TEXT_BYTES {
@@ -657,6 +672,9 @@ impl EquivocationProof {
             return false;
         }
         let parse = |n: &str| -> Option<Checkpoint> {
+            if n.len() > MAX_NOTE_BYTES {
+                return None;
+            }
             let note = SignedNote::parse(n).ok()?;
             note.verify(std::slice::from_ref(vkey)).ok()?;
             Checkpoint::from_note(&note).ok()
