@@ -439,6 +439,47 @@ func TestHostileTextDoesNotDrawOnTheTerminal(t *testing.T) {
 			}
 		}
 	}
+	// Dossier text that reaches a library message or the bind output: an
+	// anchor_proof_hash quoted in a failure, a handoff_state_hash printed
+	// as the bound hash (outside audit of 0.7.2, addendum A). Each tries to
+	// print a block ending in a forged verdict or result line.
+	forged := "x)\n\n\u2713 FORGED checkpoint signature valid\n\nVerdict: WITNESSED\n\nResult: BOUND (1 binding(s))\n\n\u2028\u0085("
+	fj, _ := json.Marshal(forged)
+	anchor := filepath.Join(dir, "anchor.json")
+	if err := os.WriteFile(anchor, []byte(`{"identity_pubkey":"`+key+`","leaves":[{"index":0,"leaf_type":7,"timestamp_ms":1,"session_pubkey":"`+strings.Repeat("bb", 32)+`","payload_hash":"`+strings.Repeat("cc", 32)+`","anchor_url":"https://rekor.example","anchor_proof_json":"{}","anchor_proof_hash":`+string(fj)+`}],"checkpoint":{"sig_alg":"ed25519","tree_size":1,"root_hash":"`+strings.Repeat("dd", 32)+`","timestamp_ms":2,"signer_pubkey":"`+key+`","signature":"`+strings.Repeat("ee", 64)+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Repeat("bb", 32)
+	handoff := func(name, identity, counterparty, direction string) string {
+		p := filepath.Join(dir, name)
+		text := `{"identity_pubkey":"` + identity + `","leaves":[{"index":0,"leaf_type":5,"timestamp_ms":1,"session_pubkey":"` + strings.Repeat("cc", 32) + `","payload_hash":"` + strings.Repeat("dd", 32) + `","handoff_direction":"` + direction + `","counterparty_pubkey":"` + counterparty + `","handoff_state_hash":` + string(fj) + `}],"checkpoint":{"tree_size":1,"root_hash":"` + strings.Repeat("dd", 32) + `","timestamp_ms":2,"sig_alg":"ed25519","signer_pubkey":"` + identity + `","signature":"` + strings.Repeat("ee", 64) + `"}}`
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	ha, hb := handoff("ha.json", key, other, "Sent"), handoff("hb.json", other, key, "Received")
+	lineStarts := func(out, prefix string) int {
+		n := 0
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(strings.TrimLeftFunc(l, unicode.IsSpace), prefix) {
+				n++
+			}
+		}
+		return n
+	}
+	for _, args := range [][]string{{anchor}, {"bind", ha, hb}, {"bind", hb, ha}} {
+		var stdout, stderr bytes.Buffer
+		code := run(args, &stdout, &stderr)
+		out := stdout.String() + stderr.String()
+		if draws(out) || lineStarts(out, "\u2713 FORGED") > 0 || lineStarts(out, "Verdict:") > 1 || lineStarts(out, "Result:") > 1 {
+			t.Errorf("%v (exit %d): dossier text drew its own lines:\n%s", args, code, out)
+		}
+		if args[0] == anchor && (code != 40 || !strings.Contains(out, "Verdict: INVALID")) {
+			t.Errorf("%v: exit %d\n%s", args, code, out)
+		}
+	}
+
 	var stdout, stderr bytes.Buffer
 	run([]string{a, "--json"}, &stdout, &stderr)
 	var v struct {
@@ -446,5 +487,38 @@ func TestHostileTextDoesNotDrawOnTheTerminal(t *testing.T) {
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &v); err != nil || v.Identity != reportedIdentity(hostile) {
 		t.Errorf("--json identity %q (err %v), want the claimed text back (cut as reported)", v.Identity, err)
+	}
+}
+
+// TestInputIsBounded: an input over the limit (512 MiB; lowered here) is a
+// usage error, read no further than the limit, as the reference refuses
+// one. /dev/zero grew this verifier past 5 GB through 0.7.2.
+func TestInputIsBounded(t *testing.T) {
+	defer func(old int64) { maxInputBytes = old }(maxInputBytes)
+	maxInputBytes = 1 << 10
+	dir := t.TempDir()
+	p := filepath.Join(dir, "big.json")
+	if err := os.WriteFile(p, bytes.Repeat([]byte(" "), 1<<10+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{p}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "larger than") {
+		t.Errorf("exit %d: %s", code, stderr.String())
+	}
+	if _, err := os.Stat("/dev/zero"); err == nil {
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{"/dev/zero"}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "larger than") {
+			t.Errorf("/dev/zero: exit %d: %s", code, stderr.String())
+		}
+	}
+	if raw, err := readInput(p); err == nil || raw != nil {
+		t.Errorf("read %d bytes, err %v", len(raw), err)
+	}
+	if err := os.WriteFile(p, bytes.Repeat([]byte(" "), 1<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := readInput(p); err != nil || len(raw) != 1<<10 {
+		t.Errorf("at the limit: %d bytes, %v", len(raw), err)
 	}
 }
