@@ -58,6 +58,7 @@ const USAGE: &str = "usage:
                                   [--trusted-proxy CIDR]... [--client-ip-header x-forwarded-for]
                                   [--max-evidence-mib 64] [--max-evidence-files 10000]
                                   [--min-free-mib 64] [--min-free-inodes 4096]
+                                  [--i-restored-from-backup-and-accept-the-risk]
       Per client: --max-conns-per-ip connections (an IPv6 client is its /64);
       --enroll-rate new logs and --evidence-rate kept equivocation proofs a
       minute (an IPv6 client is its /48 for these).
@@ -75,6 +76,11 @@ const USAGE: &str = "usage:
       already enrolled keep advancing (0 turns a check off). GET /health answers
       503 with the reason then, and after a failed state write until one
       succeeds; GET / answers 200 while the process serves.
+      witness.json records how far this key has cosigned; serve refuses to start
+      when logs/ is behind that (a key copied or restored without its memory,
+      which would let it cosign a second history of a log). Only an operator
+      certain no log can be shown another history starts it once with
+      --i-restored-from-backup-and-accept-the-risk.
   witness-log witness add-log <dir> <origin> <log-vkey>
   witness-log witness info <http://witness-url>
   witness-log witness submit <journal> --directory <witnesses.json> [--out dossier.json]
@@ -106,6 +112,68 @@ struct WitnessConfig {
     /// Absent in directories initialised before 0.3.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pubkey_hex: Option<String>,
+    /// How far this key has cosigned, as `serve` last wrote it (after the
+    /// records it describes were persisted). `serve` refuses to start when
+    /// `logs/` holds less than this: a key copied or restored without its
+    /// memory. Absent until the first cosignature after 0.7.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cosigned: Option<CosignMark>,
+}
+
+/// A high-water mark of this key's cosignatures, kept in `witness.json`
+/// because that file goes wherever the key goes (`serve` needs both).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+struct CosignMark {
+    /// Log records `logs/` held at the last cosignature. Records are never
+    /// removed, so `logs/` must hold at least this many.
+    logs: u64,
+    /// The last log cosigned, and the size and root it was cosigned at:
+    /// its record must be at that size with that root, or larger.
+    last_origin: String,
+    last_size: u64,
+    last_root: String,
+    last_unix: u64,
+}
+
+/// The `serve` flag that starts a witness whose `logs/` is behind what
+/// `witness.json` says its key cosigned.
+const ACCEPT_RESTORED_STATE: &str = "--i-restored-from-backup-and-accept-the-risk";
+
+/// Whether `logs` holds at least what `mark` says this key cosigned. `Err`
+/// says what is missing. An unreadable record is not judged here: the
+/// request path refuses that log on its own.
+fn check_memory(mark: &CosignMark, logs: &mut LogStore) -> Result<(), String> {
+    let held = logs.count() as u64;
+    if held < mark.logs {
+        return Err(format!(
+            "logs/ holds {held} log record{}, but this witness had cosigned for {} logs",
+            if held == 1 { "" } else { "s" },
+            mark.logs
+        ));
+    }
+    let origin = &mark.last_origin;
+    match logs.get(origin) {
+        Ok(Some(k)) if k.tree_size > mark.last_size => Ok(()),
+        Ok(Some(k))
+            if k.tree_size == mark.last_size
+                && hex::encode(k.root_hash).eq_ignore_ascii_case(&mark.last_root) =>
+        {
+            Ok(())
+        }
+        Ok(Some(k)) => Err(format!(
+            "the record for {origin} is at size {} (root {}), but this witness last cosigned \
+             it at size {} (root {})",
+            k.tree_size,
+            hex::encode(k.root_hash),
+            mark.last_size,
+            mark.last_root
+        )),
+        Ok(None) => Err(format!(
+            "logs/ has no record for {origin}, which this witness last cosigned at size {}",
+            mark.last_size
+        )),
+        Err(_) => Ok(()),
+    }
 }
 
 fn usage_err(msg: &str) -> ExitCode {
@@ -373,6 +441,7 @@ fn cmd_init(args: &[String]) -> ExitCode {
         public_url: flag(args, "--url").unwrap_or_else(|| "http://127.0.0.1:7380".into()),
         compute_provider: flag(args, "--compute"),
         pubkey_hex: Some(hex::encode(key.verifying_key().to_bytes())),
+        cosigned: None,
     };
     let key_hex = zeroize::Zeroizing::new(hex::encode(key.to_bytes()));
     let wrote = atomic_write(&dir.join("witness.key"), key_hex.as_bytes()).and_then(|_| {
@@ -525,11 +594,14 @@ impl Lock {
 #[cfg(unix)]
 fn stop_cleanly_on_signal(server: Arc<Mutex<Server>>) {
     on_stop_signal(move |sig| {
-        let s = server.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
         eprintln!(
             "witness stopping on signal {sig}: {} cosigned since start",
             s.cosigned
         );
+        if s.mark_pending {
+            s.write_mark();
+        }
         s.lock.release();
     });
 }
@@ -630,6 +702,49 @@ struct Server {
     started: u64,
     cosigned: u64,
     refused_forks: u64,
+    /// When `witness.json`'s cosign mark was last written, and whether the
+    /// one in `cfg` is newer than that.
+    mark_written: Option<Instant>,
+    mark_pending: bool,
+}
+
+impl Server {
+    /// Record a cosignature in `cfg`'s mark, and write `witness.json` at
+    /// most once a second (and on a clean stop). A mark that lags is safe:
+    /// it only ever says less than the records on disk hold.
+    fn note_cosignature(&mut self, origin: &str, size: u64, root: &[u8; 32]) {
+        self.cfg.cosigned = Some(CosignMark {
+            logs: self.logs.count() as u64,
+            last_origin: origin.to_string(),
+            last_size: size,
+            last_root: hex::encode(root),
+            last_unix: now_s(),
+        });
+        self.mark_pending = true;
+        if self
+            .mark_written
+            .map_or(true, |t| t.elapsed() >= Duration::from_secs(1))
+        {
+            self.write_mark();
+        }
+    }
+
+    /// Write `witness.json` with the current mark. A failure is reported
+    /// and retried with the next cosignature; it never withholds one (the
+    /// records are the authority, the mark only a tripwire).
+    fn write_mark(&mut self) {
+        self.mark_written = Some(Instant::now());
+        let res = serde_json::to_vec_pretty(&self.cfg)
+            .map_err(std::io::Error::other)
+            .and_then(|json| atomic_write(&self.dir.join("witness.json"), &json));
+        match res {
+            Ok(()) => self.mark_pending = false,
+            Err(e) => eprintln!(
+                "could not record the cosign mark in {}: {e}",
+                self.dir.join("witness.json").display()
+            ),
+        }
+    }
 }
 
 /// Default new-log enrollments per client IP per minute. Generous on
@@ -763,13 +878,42 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     };
     // Lists logs/ by name only. Records are read when a request for their
     // origin arrives; an unreadable one fails that request closed.
-    let logs = match LogStore::open(&dir, DEFAULT_CACHE_CAPACITY) {
+    let mut logs = match LogStore::open(&dir, DEFAULT_CACHE_CAPACITY) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("refusing to start: {e}");
             return ExitCode::from(1);
         }
     };
+    // A key copied or restored without its memory: witness.json (which
+    // goes wherever the key goes) says how far this key has cosigned, and
+    // logs/ holds less. Serving would let a log this key already cosigned
+    // be walked onto a fork. One record read, at start only.
+    if let Some(mark) = &cfg.cosigned {
+        if let Err(why) = check_memory(mark, &mut logs) {
+            if args.iter().any(|a| a == ACCEPT_RESTORED_STATE) {
+                eprintln!(
+                    "WARNING: {why}. Serving anyway ({ACCEPT_RESTORED_STATE}). Any log this key \
+                     cosigned beyond what logs/ holds can now be cosigned on a fork, and the \
+                     key would be recorded as equivocating."
+                );
+            } else {
+                eprintln!(
+                    "{}: refusing to serve: {why}. logs/ is behind this key's own history: it was \
+                     restored from an older backup, copied without the key's memory, or records \
+                     were deleted. Serving now could cosign a second history of a log this key \
+                     already cosigned, and the key would be recorded as equivocating, for good. \
+                     Restore logs/ from a snapshot taken after the last cosignature (with \
+                     witness.key and witness.json from the same snapshot), or retire this key and \
+                     `init` a new witness. Only if you are certain no log can be shown a \
+                     different history than this key cosigned, start once with \
+                     {ACCEPT_RESTORED_STATE}.",
+                    dir.display()
+                );
+                return ExitCode::from(1);
+            }
+        }
+    }
     let listener = match std::net::TcpListener::bind(&listen) {
         Ok(l) => l,
         Err(e) => {
@@ -828,6 +972,8 @@ fn cmd_serve(args: &[String]) -> ExitCode {
         started: now_s(),
         cosigned: 0,
         refused_forks: 0,
+        mark_written: None,
+        mark_pending: false,
     }));
     #[cfg(unix)]
     stop_cleanly_on_signal(server.clone());
@@ -1004,6 +1150,7 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
 
     match &outcome {
         AddCheckpointOutcome::Cosigned { .. } => {
+            let (size, root) = (record.tree_size, record.root_hash);
             if let Err(e) = s.logs.put(record, newly_enrolled) {
                 // DO NOT release the cosignature.
                 eprintln!("persist failed for {origin}: {e}; cosignature withheld");
@@ -1012,6 +1159,9 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
             }
             s.health.set_persist_error(None);
             s.cosigned += 1;
+            // After the record is on disk, so the mark never says more
+            // than the records do.
+            s.note_cosignature(&origin, size, &root);
         }
         AddCheckpointOutcome::ConsistencyFailed {
             equivocation: Some(proof),
@@ -2175,6 +2325,7 @@ mod serve_tests {
                 public_url: "http://127.0.0.1:7380".into(),
                 compute_provider: None,
                 pubkey_hex: None,
+                cosigned: None,
             },
             key: SigningKey::from_bytes(&[42; 32]),
             logs: LogStore::open(dir, cache).unwrap(),
@@ -2189,6 +2340,8 @@ mod serve_tests {
             started: 0,
             cosigned: 0,
             refused_forks: 0,
+            mark_written: None,
+            mark_pending: false,
         }))
     }
 
@@ -2217,6 +2370,62 @@ mod serve_tests {
     fn health_of(server: &Arc<Mutex<Server>>) -> (u16, String) {
         let r = server.lock().unwrap().health.response();
         (r.status, String::from_utf8_lossy(&r.body).into_owned())
+    }
+
+    /// An operator's test: witness.key and witness.json copied next to an
+    /// empty logs/, `serve` started, and the witness cosigned a fork of a
+    /// log the key had already cosigned. witness.json now carries how far
+    /// the key has cosigned, and a logs/ behind that is refused at start.
+    #[test]
+    fn a_key_restored_without_its_memory_is_caught_at_start() {
+        let dir = witness_dir("restore");
+        let srv = server(&dir, 8, 100);
+        let a = TestLog::new(1, &["a0", "a1", "a2"]);
+        let b = TestLog::new(2, &["b0"]);
+        assert_eq!(post(&srv, a.body(0)).0, 200);
+        assert_eq!(post(&srv, b.body(0)).0, 200);
+        // Within the second the second mark waits; a clean stop writes it.
+        {
+            let mut s = srv.lock().unwrap();
+            assert!(s.mark_pending);
+            s.write_mark();
+        }
+        drop(srv);
+        let mark = load_config(&dir).unwrap().cosigned.expect("written");
+        assert_eq!((mark.logs, mark.last_size), (2, 1));
+        assert_eq!(mark.last_origin, b.origin());
+        let check = || check_memory(&mark, &mut LogStore::open(&dir, 8).unwrap());
+        assert_eq!(check(), Ok(()));
+
+        // The tester's restore: the key's files, an empty logs/.
+        fs::rename(dir.join("logs"), dir.join("logs.real")).unwrap();
+        fs::create_dir(dir.join("logs")).unwrap();
+        let e = check().unwrap_err();
+        assert!(
+            e.contains("holds 0 log records") && e.contains("for 2 logs"),
+            "{e}"
+        );
+
+        // An older logs/: every log is there, the last one cosigned is behind.
+        fs::remove_dir(dir.join("logs")).unwrap();
+        fs::rename(dir.join("logs.real"), dir.join("logs")).unwrap();
+        let older = KnownLog::new(
+            &b.origin(),
+            VerifierKey::for_ed25519(&b.origin(), &b.key.verifying_key()),
+        );
+        persist_record(&dir, &older).unwrap();
+        let e = check().unwrap_err();
+        assert!(e.contains("is at size 0") && e.contains("at size 1"), "{e}");
+
+        // Records ahead of a lagging mark (a crash within the second after
+        // a cosignature) are fine: b advances, the mark is not rewritten.
+        let srv = server(&dir, 8, 100);
+        srv.lock().unwrap().mark_written = Some(Instant::now());
+        assert_eq!(post(&srv, TestLog::new(2, &["b0", "b1"]).body(0)).0, 200);
+        drop(srv);
+        assert_eq!(load_config(&dir).unwrap().cosigned.unwrap(), mark);
+        assert_eq!(check(), Ok(()));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

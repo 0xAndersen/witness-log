@@ -183,18 +183,24 @@ guarantees, and what it doesn't:
   log next submits, and is never treated as a new log; other logs keep
   being served. Deleting a damaged record to clear the error would turn it
   into exactly that new log: restore it from backup instead. Re-adding a known log never resets it.
-  **The one thing no code can catch is a key restored without its
-  memory**: `witness.key` with an empty `logs/` is a witness that will
-  cosign whatever size-N root it is shown next, contradicting what the
-  same key cosigned before. `witness.json` records the key it was
-  initialised with and `serve` refuses a mismatch, but an empty `logs/`
-  is indistinguishable from a new witness. Back up `witness.key`,
+  **A key restored without its memory** is a witness that will cosign
+  whatever size-N root it is shown next, contradicting what the same key
+  cosigned before. `witness.json` records the key it was initialised
+  with and `serve` refuses a mismatch. Since 0.7.3 it also records how
+  far the key has cosigned (how many log records `logs/` held, and the
+  last log, size and root cosigned; rewritten at most once a second,
+  always after the records it describes), and `serve` refuses to start
+  when `logs/` holds fewer records or an older record for that log: a
+  key copied next to an empty or older `logs/` (an operator's test of
+  0.7.2 cosigned a fork that way) stops with a message, unless started
+  with `--i-restored-from-backup-and-accept-the-risk`. **What no code can
+  catch is a consistent but stale snapshot**: all three files restored
+  from one backup taken before the last cosignature agree with each
+  other, have forgotten those heads, and could cosign a fork between the
+  remembered size and the forgotten one. Back up `witness.key`,
   `witness.json` and `logs/` as one unit, always (see
-  `deploy/witness/OPERATORS.md`). The same holds for a consistent but
-  *stale* snapshot: a witness restored to a point before its last
-  cosignature has forgotten those heads and could cosign a fork between
-  the remembered size and the forgotten one. Restore only a snapshot
-  newer than the last cosignature; otherwise retire the key.
+  `deploy/witness/OPERATORS.md`); restore only a snapshot newer than the
+  last cosignature; otherwise retire the key.
 - **Open enrollment cannot be abused to impersonate.** Only canonical
   origins (`witness-log/<identity key>`) are enrolled, and only when the
   checkpoint verifies under the key the origin names.

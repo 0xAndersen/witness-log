@@ -577,7 +577,7 @@ key, an agent origin that names a different key, or an unreadable
 
 ```
 witness-log witness init <dir> --name <key-name> [--org <operator>] [--url <public-url>] [--compute <provider>] [--json]
-witness-log witness serve <dir> [--listen 127.0.0.1:7380] [--open-enrollment] [--max-logs N] [--max-conns N] [--max-conns-per-ip N] [--enroll-rate N] [--evidence-rate N] [--trusted-proxy CIDR]... [--client-ip-header x-forwarded-for|fly-client-ip] [--max-evidence-mib N] [--max-evidence-files N] [--min-free-mib N] [--min-free-inodes N]
+witness-log witness serve <dir> [--listen 127.0.0.1:7380] [--open-enrollment] [--max-logs N] [--max-conns N] [--max-conns-per-ip N] [--enroll-rate N] [--evidence-rate N] [--trusted-proxy CIDR]... [--client-ip-header x-forwarded-for|fly-client-ip] [--max-evidence-mib N] [--max-evidence-files N] [--min-free-mib N] [--min-free-inodes N] [--i-restored-from-backup-and-accept-the-risk]
 witness-log witness add-log <dir> <origin> <log-vkey>
 witness-log witness info <http://witness-url>
 witness-log witness submit <journal> --directory <trusted.json> [--out dossier.json] [--state F] [--min N] [--allow-partial] [--identity-seed-env NAME | --identity-seed-file F]

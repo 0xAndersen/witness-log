@@ -102,8 +102,10 @@ the gain is availability and capacity, never independence.
 
 `witness.key`, `witness.json` and `logs/` are one object. Restore them
 together or not at all. A key restored without its memory will cosign the
-next size-N root it is shown, contradicting what it cosigned before, and
-no software can tell that from a new witness. If `logs/` is lost, retire
+next size-N root it is shown, contradicting what it cosigned before.
+`serve` refuses to start when `witness.json` (which records how far the
+key has cosigned) is ahead of `logs/`; it cannot tell a consistent but
+stale snapshot of all three from the real thing. If `logs/` is lost, retire
 the key and `init` a new witness.
 
 ## Free always-on hosting

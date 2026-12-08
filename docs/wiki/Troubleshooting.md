@@ -303,6 +303,15 @@ without file locks does the witness ask you to delete the file.
 `chmod 600 witness.key`. The witness still starts; the warning is about
 custody.
 
+**`refusing to serve: logs/ holds N log records, but this witness had cosigned for M logs` (or `the record for ... is at size N, but this witness last cosigned it at size M`).**
+`witness.json` says this key has cosigned further than `logs/` remembers:
+the key was copied or restored without its memory, or records were
+deleted. Serving would let a log the key already cosigned be walked onto a
+fork. Restore `logs/` from a snapshot taken after the last cosignature,
+together with `witness.key` and `witness.json`; or retire the key and
+`init` a new witness. `--i-restored-from-backup-and-accept-the-risk`
+starts it anyway, once, for an operator who is certain.
+
 **I restored `witness.key` from backup and now verifiers dropped my entry.**
 The backup did not include `logs/`, so the witness forgot its heads and
 cosigned a conflicting one: it equivocated. This cannot be undone; retire

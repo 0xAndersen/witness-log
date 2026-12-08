@@ -270,9 +270,16 @@ it.** A witness that remembers nothing will cosign whatever size-N root it
 is shown next, and if that root differs from one the same key cosigned
 earlier, the key has equivocated: two valid cosignatures by your key over
 two histories of one log. Verifiers who notice will, correctly, remove your
-entry from their directory. No software check can distinguish "restored
-from a backup that lacked `logs/`" from "brand-new witness"; `witness.json`
-only catches a key swapped for a different one.
+entry from their directory. `witness.json` catches a key swapped for a
+different one, and since 0.7.3 also a `logs/` that is behind the key's own
+history: `serve` writes into `witness.json` how many log records it held
+and the last log, size and root it cosigned (at most once a second, after
+the records), and refuses to start (exit 1, `refusing to serve: logs/ holds
+...`) when `logs/` has fewer records or an older one for that log. Only if
+you are certain no log can be shown a history other than the one this key
+cosigned, start once with `--i-restored-from-backup-and-accept-the-risk`
+(the mark is then rewritten from what `logs/` holds). What no check can
+catch is all three files restored together from one stale snapshot.
 
 So:
 
