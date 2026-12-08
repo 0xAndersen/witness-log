@@ -106,6 +106,17 @@ fn pid_in(contents: &str) -> String {
         .to_string()
 }
 
+/// The PID of a lock file written before 0.7.3: one number and nothing
+/// else (this version writes `<pid> <token>`).
+fn legacy_pid(contents: &str) -> Option<u32> {
+    let mut words = contents.split_whitespace();
+    let first = words.next()?;
+    if words.next().is_some() || first.len() > 10 || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    first.parse().ok()
+}
+
 impl LockFile {
     /// Take the lock file at `path` for this process: create it, or take
     /// over one that no running process holds. Never waits.
@@ -161,6 +172,19 @@ impl LockFile {
                     })
                 }
             };
+            // Before 0.7.3 a lock file held only a PID and no OS lock, so a
+            // free OS lock on such a file does not mean its holder is gone:
+            // a 0.7.2 process may still be serving this directory. Refuse
+            // while that process is alive (upgrade: stop 0.7.2 first).
+            if !created {
+                if let Some(pid) = legacy_pid(&previous) {
+                    if pid != std::process::id() && sys::process_alive(pid) {
+                        return Err(LockError::Held {
+                            pid: pid.to_string(),
+                        });
+                    }
+                }
+            }
             // Ours: record who holds it.
             let written = file
                 .set_len(0)
@@ -242,6 +266,26 @@ mod sys {
 
     extern "C" {
         fn flock(fd: c_int, operation: c_int) -> c_int;
+        fn kill(pid: c_int, sig: c_int) -> c_int;
+    }
+    // EPERM: the process exists but belongs to another user.
+    const EPERM: i32 = 1;
+
+    /// Whether a process with this PID exists (signal 0 checks without
+    /// sending anything). Unknown counts as alive.
+    pub(super) fn process_alive(pid: u32) -> bool {
+        let Ok(pid) = c_int::try_from(pid) else {
+            return false;
+        };
+        if pid <= 0 {
+            return false;
+        }
+        // SAFETY: `kill` with signal 0 only checks that `pid` exists and may
+        // be signalled; it takes two integers and touches no memory.
+        if unsafe { kill(pid, 0) } == 0 {
+            return true;
+        }
+        io::Error::last_os_error().raw_os_error() == Some(EPERM)
     }
     // The same values on Linux, the BSDs, macOS and illumos.
     const LOCK_EX: c_int = 2;
@@ -297,6 +341,33 @@ mod sys {
             overlapped: *mut Overlapped,
         ) -> i32;
     }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn GetExitCodeProcess(process: *mut c_void, code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+
+    /// Whether a process with this PID is running. A process this user may
+    /// not query counts as alive.
+    pub(super) fn process_alive(pid: u32) -> bool {
+        // SAFETY: OpenProcess takes plain integers; a null result is an
+        // error, handled below.
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h.is_null() {
+            return io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED);
+        }
+        let mut code = 0u32;
+        // SAFETY: `h` is a valid process handle until CloseHandle below,
+        // and `code` outlives the call.
+        let ok = unsafe { GetExitCodeProcess(h, &mut code) };
+        // SAFETY: `h` was returned by OpenProcess and is closed once.
+        unsafe { CloseHandle(h) };
+        ok == 0 || code == STILL_ACTIVE
+    }
     const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x1;
     const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x2;
     const ERROR_LOCK_VIOLATION: i32 = 33;
@@ -341,6 +412,9 @@ mod sys {
 
 #[cfg(not(any(unix, windows)))]
 mod sys {
+    pub(super) fn process_alive(_pid: u32) -> bool {
+        true
+    }
     pub(super) fn try_lock(_f: &std::fs::File) -> std::io::Result<bool> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
@@ -419,6 +493,49 @@ mod tests {
             drop(a);
             assert!(!p.exists());
         }
+    }
+
+    /// A lock file left in the pre-0.7.3 format (a PID alone, no OS lock)
+    /// by a process that is still running is not taken over: that 0.7.2
+    /// process may still be serving the directory. Once it has exited, the
+    /// same file is taken over.
+    #[cfg(unix)]
+    #[test]
+    fn a_legacy_lock_of_a_live_process_is_refused_until_it_exits() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let p = tmp("legacy-live");
+        std::fs::write(&p, format!("{}\n", child.id())).unwrap();
+        match LockFile::acquire(&p) {
+            Err(LockError::Held { pid }) => assert_eq!(pid, child.id().to_string()),
+            other => panic!("expected Held, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            format!("{}\n", child.id()),
+            "the refused attempt left the file as it was"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let a = LockFile::acquire(&p).unwrap();
+        assert_eq!(
+            a.stale_pid.as_deref(),
+            Some(child.id().to_string().as_str())
+        );
+    }
+
+    #[test]
+    fn legacy_lock_files_are_recognised() {
+        assert_eq!(legacy_pid("123\n"), Some(123));
+        assert_eq!(legacy_pid("123 abc\n"), None);
+        assert_eq!(legacy_pid("x"), None);
+        assert_eq!(legacy_pid(""), None);
+        // A file naming this process is not another live process.
+        let p = tmp("legacy-self");
+        std::fs::write(&p, format!("{}\n", std::process::id())).unwrap();
+        assert!(LockFile::acquire(&p).is_ok());
     }
 
     // Unix: a file Windows has open cannot be replaced under the same name.
