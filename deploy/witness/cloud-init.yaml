@@ -64,11 +64,11 @@ write_files:
       # ---- pinned software: change a version only together with its hash ----
       # RELEASE PIN (bumped after each release, RELEASING.md): the witness-log
       # release installed, and the SHA-256 of that release's SHA256SUMS file.
-      WL_VERSION="v0.7.1"
-      WL_SUMS_SHA256="PIN_ME_AFTER_RELEASE"
+      WL_VERSION="v0.7.2"
+      WL_SUMS_SHA256="b9b2debeeae2d56958572fc254df60e7281793c0b567bfc105d73f3d82665473"
       WL_REF="v0.7.2"                # repo tag the systemd unit is fetched from; keep it a release tag, not a branch
       CADDY_VERSION="2.11.7"         # Caddy release to install
-      CADDY_SUMS_SHA256="PIN_ME_AFTER_RELEASE"   # SHA-256 of caddy_<CADDY_VERSION>_checksums.txt
+      CADDY_SUMS_SHA256="5d27b76b95f496638d79208c55250317b8755fd9e90005f7466aa32956944a90"   # SHA-256 of caddy_<CADDY_VERSION>_checksums.txt
 
   - path: /usr/local/sbin/witness-log-bootstrap
     permissions: "0755"
