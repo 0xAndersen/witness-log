@@ -562,7 +562,7 @@ export interface SubmitOptions {
   min?: number;
   /** Client state file, shared with the CLI and Python. Default `<journal>.witnesses.json`. */
   statePath?: string;
-  /** Per-request timeout. Default 10000 ms. */
+  /** Per-request timeout, reading the response included. Default 10000 ms. */
   timeoutMs?: number;
   /** Total time to spend honouring Retry-After per witness. Default 60000 ms. */
   maxWaitMs?: number;
@@ -575,6 +575,7 @@ export interface WitnessOutcome {
   url?: string;
   /** HTTP status, or 0 for a transport failure. */
   status: number;
+  /** One line, at most about 200 characters of what the witness said. */
   error?: string;
 }
 
@@ -651,22 +652,87 @@ export function saveWitnessState(path: string, state: WitnessState): void {
   renameSync(tmp, path);
 }
 
-async function post(
-  fetchImpl: typeof fetch,
-  url: string,
-  body: string,
-  timeoutMs: number,
-): Promise<{ status: number; text: string; retryAfterMs: number }> {
+/**
+ * Largest witness response read. A cosignature line is about 120 bytes and
+ * an error a sentence; a body past this is not a witness answering
+ * add-checkpoint, and reading it whole let one entry in a directory grow
+ * this process by gigabytes in seconds. The connection is dropped there.
+ */
+const MAX_WITNESS_RESPONSE_BYTES = 64 * 1024;
+
+/** Longest witness-supplied text an outcome's `error` carries. */
+const MAX_ERROR_CHARS = 200;
+
+interface PostResult {
+  status: number;
+  text: string;
+  retryAfterMs: number;
+  /** Set when the response must not be interpreted (a redirect, an oversized body): the outcome's error. */
+  failure?: string;
+}
+
+/**
+ * POST `body` to `<url>/add-checkpoint`. Redirects are not followed: a
+ * witness answers add-checkpoint itself, and following one let a directory
+ * entry send the client (a 302 as a GET, a 307 as a POST with the body) to
+ * an address no entry could name directly, such as an internal service,
+ * whose answer then landed in the outcome. Same rule as the Python client.
+ * The body is read up to `MAX_WITNESS_RESPONSE_BYTES`; `timeoutMs` covers
+ * the whole exchange, body included.
+ */
+async function post(fetchImpl: typeof fetch, url: string, body: string, timeoutMs: number): Promise<PostResult> {
   if (!/^https?:\/\//.test(url)) throw new WitnessLogError(`witness url must be http:// or https://, got ${JSON.stringify(url)}`, "invalid");
   const res = await fetchImpl(url.replace(/\/+$/, "") + "/add-checkpoint", {
     method: "POST",
     headers: { "content-type": "text/plain; charset=utf-8" },
     body,
+    redirect: "manual",
     signal: AbortSignal.timeout(timeoutMs),
   });
-  const text = (await res.text()).slice(0, 1 << 20);
+  // A `fetch` passed in may follow redirects whatever `redirect` says; what it followed to is not the witness either.
+  if ((res.status >= 300 && res.status < 400) || res.type === "opaqueredirect" || res.redirected) {
+    await res.body?.cancel().catch(() => undefined);
+    return { status: res.status, text: "", retryAfterMs: 0, failure: "redirect not followed: a witness must answer add-checkpoint itself" };
+  }
+  const text = await readCapped(res, MAX_WITNESS_RESPONSE_BYTES);
+  if (text === null) {
+    return { status: res.status, text: "", retryAfterMs: 0, failure: `response larger than ${MAX_WITNESS_RESPONSE_BYTES >> 10} KiB, not read` };
+  }
   const ra = Number.parseInt(res.headers.get("retry-after") ?? "", 10);
   return { status: res.status, text, retryAfterMs: Number.isFinite(ra) && ra > 0 ? ra * 1000 : 0 };
+}
+
+/** The body as UTF-8 text, or null (and the connection cancelled) once it passes `max` bytes. */
+async function readCapped(res: Response, max: number): Promise<string | null> {
+  if (res.body === null) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks, total));
+}
+
+/**
+ * Text a witness (or the network) supplied, made safe to show: one line,
+ * control, line-separator and bidirectional-override characters as spaces,
+ * runs of whitespace collapsed, at most `max` characters (whole code points).
+ */
+function oneLine(text: string, max = MAX_ERROR_CHARS): string {
+  const flat = text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chars = Array.from(flat);
+  return chars.length > max ? chars.slice(0, max).join("") + "…" : flat;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -677,8 +743,10 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
  * up to `want` diversity-selected witnesses over `c2sp.org/tlog-witness`,
  * follow 409 resyncs, honour Retry-After on 429/503, keep only
  * cosignatures that verify, persist what each witness has cosigned to
- * `<journal>.witnesses.json`. Never throws for network failures (they are
- * per-witness `outcomes`); throws `WitnessLogError` only on bad arguments.
+ * `<journal>.witnesses.json`. A redirect is a failed outcome for that
+ * witness, never followed, and a response past 64 KiB is not read. Never
+ * throws for network failures (they are per-witness `outcomes`); throws
+ * `WitnessLogError` only on bad arguments.
  */
 export async function submitRound(log: Log, directoryInput: DirectoryInput, opts: SubmitOptions = {}): Promise<SubmitResult> {
   const directory = parseDirectory(directoryInput);
@@ -717,17 +785,19 @@ export async function submitRound(log: Log, directoryInput: DirectoryInput, opts
     let text = "";
     for (let attempt = 0; attempt < ATTEMPTS_PER_WITNESS; attempt++) {
       let retryAfterMs = 0;
+      let failure: string | undefined;
       try {
         const body = wrapNative(() => log.native.addCheckpointBodyAt(size, old));
-        ({ status, text, retryAfterMs } = await post(fetchImpl, url, body, timeoutMs));
+        ({ status, text, retryAfterMs, failure } = await post(fetchImpl, url, body, timeoutMs));
       } catch (e) {
-        return [{ witness: name, url, status: 0, error: e instanceof Error ? e.message : String(e) }, null];
+        return [{ witness: name, url, status: 0, error: oneLine(e instanceof Error ? e.message : String(e)) }, null];
       }
+      if (failure !== undefined) return [{ witness: name, url, status, error: failure }, null];
       if (status === 200) return [{ witness: name, url, status: 200 }, { witnessPubkey: pk, body: text }];
       if (status === 409) {
         const theirs = Number.parseInt(text.trim(), 10);
         if (!Number.isFinite(theirs) || !/^\d+$/.test(text.trim())) {
-          return [{ witness: name, url, status: 409, error: `unparseable 409 body ${JSON.stringify(text.trim().slice(0, 80))}` }, null];
+          return [{ witness: name, url, status: 409, error: `unparseable 409 body ${JSON.stringify(oneLine(text, 80))}` }, null];
         }
         if (theirs > size) {
           return [
@@ -750,7 +820,7 @@ export async function submitRound(log: Log, directoryInput: DirectoryInput, opts
       }
       break;
     }
-    let error = text.trim().slice(0, 200);
+    let error = oneLine(text);
     if (status === 422) error = "REFUSED (422): not consistent with what this witness already cosigned: " + error;
     return [{ witness: name, url, status, error }, null];
   };
@@ -764,7 +834,7 @@ export async function submitRound(log: Log, directoryInput: DirectoryInput, opts
   const accepted = new Set((doc.witness_receipts ?? []).map((r) => String(r.witness_pubkey).toLowerCase()));
   outcomes.forEach((o, i) => {
     const pk = String(picks[i]?.pubkey ?? "").toLowerCase();
-    if (o.status === 200 && !accepted.has(pk)) {
+    if (o.status === 200 && o.error === undefined && !accepted.has(pk)) {
       o.status = 0;
       o.error = "HTTP 200 but no valid cosignature from the expected key";
     }
