@@ -14,7 +14,7 @@ and keeps one journal per session on disk.
 Run (stdio, what MCP clients expect)::
 
     pip install "witness-log[mcp]"
-    witness-log-mcp                     # or: python -m witness_log.mcp_server
+    witness-log-mcp
 
     # or with uv, no install step:
     uvx --from "witness-log[mcp]" witness-log-mcp
@@ -25,6 +25,11 @@ Configure in a client (Claude Desktop / Claude Code / any MCP host)::
         "command": "uvx",
         "args": ["--from", "witness-log[mcp]", "witness-log-mcp"],
         "env": {"WITNESS_LOG_HOME": "/var/lib/witness-log"}}}}
+
+Launch it as ``witness-log-mcp``, not ``python -m witness_log.mcp_server``:
+``python -m`` puts the working directory first on ``sys.path``, and hosts
+start servers from the project directory, so a ``json.py`` there would run
+inside the server.
 
 State: ``$WITNESS_LOG_HOME`` (default ``~/.witness-log/mcp``), one directory
 per session holding ``journal.jsonl`` (the log; identity seed in its

@@ -35,12 +35,17 @@ package itself supports 3.9).
 
 ```sh
 pip install "witness-log[mcp]"
-witness-log-mcp                                   # stdio; or: python -m witness_log.mcp_server
+witness-log-mcp                                   # stdio
 # nothing to install:
 uvx --from "witness-log[mcp]" witness-log-mcp
 # interactive inspector:
 uv run --with "mcp[cli]>=2" --with "witness-log[mcp]" mcp dev "$(python -c 'import witness_log.mcp_server as m; print(m.__file__)')"
 ```
+
+Configure hosts with `witness-log-mcp`, not `python -m
+witness_log.mcp_server`: `python -m` puts its working directory first on
+`sys.path`, hosts start servers from the project directory, and a
+`json.py` in a cloned repository would then run inside the server.
 
 Client configuration (Claude Desktop, Claude Code, any MCP host):
 

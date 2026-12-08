@@ -34,9 +34,11 @@ if (!v.ok) throw new Error(v.verdict);   // ok: WITNESSED with exit 0; v.exitCod
 
 ## Route 1: MCP (any language with an MCP client)
 
-Any MCP client library can drive the server (`witness-log-mcp`, or
-`python -m witness_log.mcp_server`, from `pip install "witness-log[mcp]"`)
-over stdio. Its eleven tools cover logging, proofs, redaction, export,
+Any MCP client library can drive the server (`witness-log-mcp`, from
+`pip install "witness-log[mcp]"`) over stdio. Start it as
+`witness-log-mcp`, not `python -m witness_log.mcp_server`: `python -m`
+puts the working directory (usually the project) first on `sys.path`, so
+a `json.py` there would run inside the server. Its eleven tools cover logging, proofs, redaction, export,
 witnessing and verification; your code never touches the format.
 
 **TypeScript with the SDK directly (Vercel AI SDK / LangChain.js / Mastra / custom):**

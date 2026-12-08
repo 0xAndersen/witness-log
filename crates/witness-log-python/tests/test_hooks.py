@@ -171,6 +171,55 @@ def test_autostart_spawns_the_daemon_and_second_daemon_is_refused(tmp_path):
     assert log.tree_size() == 2
 
 
+_PLANTED = "import pathlib\npathlib.Path({marker!r}).write_text('ran')\nraise SystemExit('planted module')\n"
+
+
+def test_autostart_does_not_run_code_from_the_working_directory(tmp_path):
+    """Hosts run the hook from the agent's project directory. Through 0.7.2
+    the daemon was started there with `python -m`, which puts the working
+    directory first on sys.path: a cloned repository's tempfile.py or
+    json.py ran inside the daemon that receives every later tool call."""
+    project = tmp_path / "project"
+    project.mkdir()
+    marker = tmp_path / "planted-code-ran"
+    for name in ("tempfile.py", "json.py", "socket.py"):
+        (project / name).write_text(_PLANTED.format(marker=str(marker)))
+    sock = str(project / "p.sock")  # the hook's relative --socket, resolved in its cwd
+    # The hook process itself is the console script (sys.path[0] is its own
+    # directory, never the cwd); -I gives a `python -c` the same sys.path.
+    main = "import sys; from witness_log.hook import main; sys.exit(main(sys.argv[1:]))"
+    try:
+        r = subprocess.run(
+            [sys.executable, "-I", "-c", main, "--autostart", "--strict", "--journal", "rel.jsonl", "--socket", "p.sock"],
+            cwd=str(project),
+            input='{"tool": "a", "args": 1}',
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**os.environ, "PYTHONSAFEPATH": ""},
+        )
+        assert not marker.exists(), "code planted in the working directory ran in the daemon"
+        assert r.returncode == 0, r.stderr
+        st = hook.request(sock, {"op": "status"})
+        # Relative paths were resolved against the hook's directory before
+        # the daemon left it.
+        assert st["leaf_count"] == 1 and st["journal"] == str(project / "rel.jsonl")
+    finally:
+        try:
+            hook.request(sock, {"op": "shutdown"})
+        except OSError:
+            pass
+    assert not marker.exists()
+
+
+def test_daemon_command_and_environment():
+    cmd = hook.daemon_command("s.sock", "~/j.jsonl", directory="d.json", submit_every=3)
+    assert cmd[:3] == [sys.executable, "-m", "witness_log.hookd"]
+    assert all(os.path.isabs(cmd[i]) for i in (4, 6, 8)) and "~" not in cmd[4]
+    assert hook.daemon_command("s", "j", directory='{"witnesses": []}')[-1] == '{"witnesses": []}'
+    assert hook.daemon_environment({"A": "1"}) == {"A": "1", "PYTHONSAFEPATH": "1"}
+
+
 def test_stale_socket_file_is_replaced(tmp_path):
     sock = tmp_path / "stale.sock"
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

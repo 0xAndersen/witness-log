@@ -57,6 +57,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from ._fs import safe_cwd
 from .hookd import default_socket_path
 
 PROFILE_CLAUDE = "hook.claude-code v1"
@@ -151,19 +152,52 @@ def request(socket_path: str, req: Dict[str, Any], timeout: float = 10.0) -> Dic
     return reply
 
 
+def daemon_command(socket_path: str, journal: str, *, directory: Optional[str] = None, submit_every: int = 0) -> List[str]:
+    """The command line that starts ``witness-log-hookd``, with every path
+    made absolute: the daemon does not run in the caller's directory."""
+    cmd = [
+        sys.executable,
+        "-m",
+        "witness_log.hookd",
+        "--journal",
+        os.path.abspath(os.path.expanduser(journal)),
+        "--socket",
+        os.path.abspath(os.path.expanduser(socket_path)),
+    ]
+    if directory:
+        # A path, or JSON text (which stays as it is).
+        if not directory.lstrip().startswith(("{", "[")):
+            directory = os.path.abspath(os.path.expanduser(directory))
+        cmd += ["--directory", directory]
+    if submit_every:
+        cmd += ["--submit-every", str(submit_every)]
+    return cmd
+
+
+def daemon_environment(environ: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The daemon's environment: the hook's, with ``PYTHONSAFEPATH=1`` so
+    Python 3.11+ puts no directory of the caller's on ``sys.path``."""
+    env = dict(os.environ if environ is None else environ)
+    env["PYTHONSAFEPATH"] = "1"
+    return env
+
+
 def ensure_daemon(socket_path: str, journal: str, *, directory: Optional[str] = None, submit_every: int = 0, wait: float = 5.0) -> None:
     """Start ``witness-log-hookd`` detached if nothing answers on
-    ``socket_path``, and wait until it does."""
+    ``socket_path``, and wait until it does.
+
+    Hosts run hooks from the agent's project directory, and ``python -m``
+    puts the working directory first on ``sys.path``: through 0.7.2 a
+    ``tempfile.py`` or ``json.py`` in a cloned repository ran inside the
+    long-lived daemon that receives every later tool call. The daemon is
+    started in :func:`witness_log._fs.safe_cwd` (``/`` on POSIX) with
+    ``PYTHONSAFEPATH=1`` and absolute paths."""
     try:
         request(socket_path, {"op": "status"}, timeout=1.0)
         return
     except (OSError, ValueError):
         pass
-    cmd = [sys.executable, "-m", "witness_log.hookd", "--journal", journal, "--socket", socket_path]
-    if directory:
-        cmd += ["--directory", directory]
-    if submit_every:
-        cmd += ["--submit-every", str(submit_every)]
+    cmd = daemon_command(socket_path, journal, directory=directory, submit_every=submit_every)
     subprocess.Popen(  # noqa: S603 -- our own module
         cmd,
         stdin=subprocess.DEVNULL,
@@ -171,6 +205,8 @@ def ensure_daemon(socket_path: str, journal: str, *, directory: Optional[str] = 
         stderr=subprocess.DEVNULL,
         start_new_session=True,
         close_fds=True,
+        cwd=safe_cwd(os.path.dirname(os.path.abspath(os.path.expanduser(socket_path)))),
+        env=daemon_environment(),
     )
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
