@@ -34,6 +34,8 @@ import {
   type WitnessDirectory,
 } from "../src/index.js";
 import { MAX_DOSSIER_DEPTH, WRONG_ARRAY, WRONG_OBJECT, parseJsonExact, readDossierText } from "../src/dossier-json.js";
+import { LABEL_FOLDING_TABLES } from "../src/label-folding.js";
+import { normalizeLabel } from "../src/label.js";
 
 const here = dirname(fileURLToPath(import.meta.url)); // clients/typescript/dist/test
 const repo = resolve(here, "..", "..", "..", "..");
@@ -871,5 +873,33 @@ describe("outside audit of 0.7.2", () => {
     assert.equal(validateLeaf(auth, Number(auth.index)), null);
     const inherited = { ...auth, authorization_event_kind: "constructor" } as unknown as Leaf;
     assert.match(validateLeaf(inherited, Number(auth.index)) ?? "", /authorization_event_kind/);
+  });
+});
+
+describe("label folding pinned to Unicode 17.0 (outside audit of 0.7.2, addendum B)", () => {
+  it("the embedded tables are spec/label-folding/unicode-17.0.txt byte for byte", () => {
+    assert.equal(LABEL_FOLDING_TABLES, readFileSync(join(repo, "spec", "label-folding", "unicode-17.0.txt"), "utf8"));
+  });
+
+  it("labels fold as the reference folds them, whatever Node's own Unicode", () => {
+    assert.equal(normalizeLabel("Acme\ua7cb"), normalizeLabel("acme\u0264"));
+    assert.equal(normalizeLabel("\u039f\u0394\u039f\u03a3"), "\u03bf\u03b4\u03bf\u03c2");
+    assert.equal(normalizeLabel("A\u03a3'B \u03a3"), "a\u03c3'b \u03c3");
+    assert.equal(normalizeLabel("\u0130NC"), "i\u0307nc");
+    assert.equal(normalizeLabel(" a\u0085B\u3000c\u2028"), "a b c");
+    assert.equal(normalizeLabel("\ufeffA"), "\ufeffa");
+    assert.equal(normalizeLabel("x".repeat(200_000)).length, 200_000);
+  });
+
+  it("on a Node whose Unicode is 17.0 the tables are the engine's own", { skip: process.versions.unicode !== "17.0" }, () => {
+    const ws = /^\p{White_Space}$/u;
+    for (let c = 0; c <= 0x10ffff; c++) {
+      if (c >= 0xd800 && c <= 0xdfff) continue;
+      const ch = String.fromCodePoint(c);
+      const s = `x ${ch}A\u03a3 ${ch}\u03a3${ch}`;
+      const native = s.split(/[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/).filter((w) => w !== "").join(" ").toLowerCase();
+      if (normalizeLabel(s) !== native) assert.fail(`U+${c.toString(16)}: ${JSON.stringify(normalizeLabel(s))} vs ${JSON.stringify(native)}`);
+      if (ws.test(ch) && normalizeLabel(`a${ch}b`) !== "a b") assert.fail(`U+${c.toString(16)} is White_Space`);
+    }
   });
 });

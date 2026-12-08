@@ -370,6 +370,18 @@ fn registry_entry_problems(v: &serde_json::Value, allow_insecure: bool) -> Vec<S
     ) {
         problems.push("compute_provider must be a string or null".into());
     }
+    // Labels are folded with tables pinned to one Unicode version (SPEC.md
+    // §7); a character unassigned in it may get a case mapping later that
+    // other software applies, so the label could not be folded for certain.
+    for field in ["operator_org", "compute_provider"] {
+        if let Some(c) = text(field).and_then(witness_log_network::unfoldable_label_char) {
+            problems.push(format!(
+                "{field} contains U+{:04X}, unassigned in Unicode 17.0, which label folding is \
+                 pinned to (SPEC.md §7): its folding is not certain",
+                c as u32
+            ));
+        }
+    }
     for field in ["name", "operator_org", "compute_provider"] {
         let bad = invisible_chars(text(field).unwrap_or(""));
         if !bad.is_empty() {
@@ -899,6 +911,26 @@ mod registry_check_tests {
             false
         )
         .is_empty());
+    }
+
+    /// A label with a code point unassigned in Unicode 17.0 (the version
+    /// label folding is pinned to, SPEC.md §7) cannot be folded for
+    /// certain; one with a character added in Unicode 16 or 17 can.
+    #[test]
+    fn labels_with_unassigned_code_points_are_refused() {
+        for (field, label) in [
+            ("operator_org", "Acme\u{378}"),
+            ("compute_provider", "cloud \u{e01f0}"),
+            ("operator_org", "\u{3fffd}"),
+        ] {
+            let p = registry_entry_problems(&entry(field, label.into()), false);
+            assert!(
+                p.iter().any(|p| p.contains("unassigned in Unicode 17.0")),
+                "{label:?}: {p:?}"
+            );
+        }
+        let p = registry_entry_problems(&entry("operator_org", "Acme\u{a7cb}".into()), false);
+        assert!(p.is_empty(), "{p:?}");
     }
 
     #[test]

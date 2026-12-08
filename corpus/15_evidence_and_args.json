@@ -1317,6 +1317,29 @@
     },
     {
       "allow_sub_majority": false,
+      "directory": "unicode_16_case_pair",
+      "dossier": "two_of_four",
+      "evidence": [],
+      "expect": {
+        "contradictions": 0,
+        "exit_code": 10,
+        "has_failures": false,
+        "independent_operators": 1,
+        "internally_consistent": true,
+        "known_heads_unchecked": 0,
+        "split_view_unsafe": false,
+        "valid_receipts": 2,
+        "verdict": "consistent_unwitnessed"
+      },
+      "expected_identity": null,
+      "known_heads": [],
+      "min_witnesses": 2,
+      "name": "U+A7CB (Unicode 16) lowercases to U+0264",
+      "subject_org": null,
+      "threshold": 0.66
+    },
+    {
+      "allow_sub_majority": false,
       "directory": "subject_sigma",
       "dossier": "two_of_four",
       "evidence": [],
@@ -1707,7 +1730,7 @@
       "threshold": 0.66
     }
   ],
-  "description": "Verification vector for the inputs a verifier brings (security review of 0.5.0: F1, F5, F10, F12). Run every case through your verifier as for 13_verdicts.json, with the named dossier, the named trusted directory from `directories` (none when null), threshold, min_witnesses, known_heads, subject_org and the named evidence items, passed as the raw JSON values under `evidence`. An evidence item is a JSON object: the proof itself, or the proof under \"proof\" as `witness serve` writes it; the proof is an object whose origin, log_vkey, earlier_note and conflicting_note are strings. An equivocation proof verifies only under the verifier key built from its canonical origin (key ID included); its notes are c2sp.org/signed-note with at most 64 signature lines, strict base64, and key names that are non-empty with no '+' and no Unicode White_Space (a line breaking this makes the note malformed, known key or not). A known head's size is any u64 and surrounding Unicode White_Space is ignored (U+FEFF is not White_Space). Labels (operator_org, subject_org) are compared after splitting on Unicode White_Space, joining with one space and Unicode full default lowercasing (SpecialCasing, Final_Sigma included). A signed note is read only when it is at most 65536 UTF-8 bytes; its text ends at the last blank line that has a non-empty line after it, every non-empty line after that is a signature line, and the note ends with a newline. A Witnessed dossier is split-view resistant when twice its direct receipts from distinct trusted witnesses exceed the number of witnesses in the directory and, when the subject is known (subject_org, or the log's key listed in the directory: witnesses of that operator are the subject's), twice its direct receipts from witnesses not run by the subject also exceed the number of such witnesses. A receipt whose c2sp_origin is present and not null, the empty string included, is a C2SP cosignature. exit_code 2 means the verifier must refuse the inputs (the CLI's usage error, an exception from a library) instead of returning a verdict; the other expect fields are then null. Otherwise the verdict, exit code and report fields must equal expect, as in 13_verdicts.json. Every key here is public and for testing only.",
+  "description": "Verification vector for the inputs a verifier brings (security review of 0.5.0: F1, F5, F10, F12). Run every case through your verifier as for 13_verdicts.json, with the named dossier, the named trusted directory from `directories` (none when null), threshold, min_witnesses, known_heads, subject_org and the named evidence items, passed as the raw JSON values under `evidence`. An evidence item is a JSON object: the proof itself, or the proof under \"proof\" as `witness serve` writes it; the proof is an object whose origin, log_vkey, earlier_note and conflicting_note are strings. An equivocation proof verifies only under the verifier key built from its canonical origin (key ID included); its notes are c2sp.org/signed-note with at most 64 signature lines, strict base64, and key names that are non-empty with no '+' and no Unicode White_Space (a line breaking this makes the note malformed, known key or not). A known head's size is any u64 and surrounding Unicode White_Space is ignored (U+FEFF is not White_Space). Labels (operator_org, subject_org) are compared after splitting on Unicode White_Space, joining with one space and Unicode full default lowercasing (SpecialCasing, Final_Sigma included), with the Unicode 17.0 tables of spec/label-folding whatever the verifier's own Unicode version. A signed note is read only when it is at most 65536 UTF-8 bytes; its text ends at the last blank line that has a non-empty line after it, every non-empty line after that is a signature line, and the note ends with a newline. A Witnessed dossier is split-view resistant when twice its direct receipts from distinct trusted witnesses exceed the number of witnesses in the directory and, when the subject is known (subject_org, or the log's key listed in the directory: witnesses of that operator are the subject's), twice its direct receipts from witnesses not run by the subject also exceed the number of such witnesses. A receipt whose c2sp_origin is present and not null, the empty string included, is a C2SP cosignature. exit_code 2 means the verifier must refuse the inputs (the CLI's usage error, an exception from a library) instead of returning a verdict; the other expect fields are then null. Otherwise the verdict, exit code and report fields must equal expect, as in 13_verdicts.json. Every key here is public and for testing only.",
   "directories": {
     "bom_is_not_whitespace": {
       "witnesses": [
@@ -2179,6 +2202,46 @@
           "is_project_operated": false,
           "name": "corpus-witness-1",
           "operator_org": "independent-1",
+          "pubkey": "884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b",
+          "runtime": "human",
+          "url": "https://witness-1.example"
+        },
+        {
+          "compute_provider": "corpus-provider-2",
+          "is_project_operated": false,
+          "name": "corpus-witness-2",
+          "operator_org": "corpus-operator-2",
+          "pubkey": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+          "runtime": "human",
+          "url": "https://witness-2.example"
+        },
+        {
+          "compute_provider": "corpus-provider-3",
+          "is_project_operated": false,
+          "name": "corpus-witness-3",
+          "operator_org": "corpus-operator-3",
+          "pubkey": "74f85cda34d1c27c4621484731e91579c3d9c6cfc0d94b281aa11e9162058aa9",
+          "runtime": "human",
+          "url": "https://witness-3.example"
+        }
+      ]
+    },
+    "unicode_16_case_pair": {
+      "witnesses": [
+        {
+          "compute_provider": "corpus-provider-0",
+          "is_project_operated": false,
+          "name": "corpus-witness-0",
+          "operator_org": "AcmeꟋ",
+          "pubkey": "4ed32f63bf35f0eeefcb25f28a2e1fbdc873ae2835671b0c9460f5f12e4556a8",
+          "runtime": "human",
+          "url": "https://witness-0.example"
+        },
+        {
+          "compute_provider": "corpus-provider-1",
+          "is_project_operated": false,
+          "name": "corpus-witness-1",
+          "operator_org": "acmeɤ",
           "pubkey": "884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b",
           "runtime": "human",
           "url": "https://witness-1.example"

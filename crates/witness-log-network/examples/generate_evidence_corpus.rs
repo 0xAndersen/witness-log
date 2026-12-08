@@ -398,6 +398,10 @@ fn main() {
         "bom_is_not_whitespace": pair("\u{feff}acme", "acme"),
         // U+3000 (ideographic space) is White_Space. One operator.
         "ideographic_space": pair("acme\u{3000}labs", "  ACME   LABS "),
+        // B (outside audit of 0.7.2): U+A7CB was added in Unicode 16 with
+        // lowercase U+0264. Folded with the pinned Unicode 17.0 tables: one
+        // operator, whatever Unicode the verifier's toolchain ships.
+        "unicode_16_case_pair": pair("Acme\u{a7cb}", "acme\u{264}"),
         // For subject_org matching: witness 0 is the log's own operator.
         "subject_sigma": pair("\u{39f}\u{394}\u{39f}\u{3a3}", "independent-1"),
         "subject_spaces": pair("acme labs", "independent-1"),
@@ -641,6 +645,13 @@ fn main() {
         case("U+3000 is whitespace in a label", "two_of_four", 10)
             .dir("ideographic_space")
             .min(2),
+        case(
+            "U+A7CB (Unicode 16) lowercases to U+0264",
+            "two_of_four",
+            10,
+        )
+        .dir("unicode_16_case_pair")
+        .min(2),
         // F12: subject_org matching
         case("subject_org οδος names ΟΔΟΣ", "two_of_four", 10)
             .dir("subject_sigma")
@@ -848,7 +859,8 @@ fn main() {
             and surrounding Unicode White_Space is ignored (U+FEFF is not White_Space). Labels \
             (operator_org, subject_org) are compared after splitting on Unicode White_Space, \
             joining with one space and Unicode full default lowercasing (SpecialCasing, \
-            Final_Sigma included). A signed note is read only when it is at most 65536 UTF-8 \
+            Final_Sigma included), with the Unicode 17.0 tables of spec/label-folding whatever \
+            the verifier's own Unicode version. A signed note is read only when it is at most 65536 UTF-8 \
             bytes; its text ends at the last blank line that has a non-empty line after it, \
             every non-empty line after that is a signature line, and the note ends with a \
             newline. A Witnessed dossier is split-view resistant when twice its direct receipts \

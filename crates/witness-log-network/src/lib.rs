@@ -23,7 +23,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 pub mod fleet;
+mod label;
+mod label_folding;
 pub mod tlog_witness;
+pub use label::{is_label_white_space, unfoldable_label_char};
 
 use witness_log_core::identity::{KeyBindingStatement, RevocationStatement};
 use witness_log_core::leaf::Leaf;
@@ -272,11 +275,16 @@ fn normalize_hex(s: &str) -> String {
 /// `str.split` also splits on U+001C..U+001F and JavaScript's `\s` also
 /// matches U+FEFF, and either difference let an operator's own witnesses
 /// count as independent again (audit of the subject_org surfaces, 0.6.2).
+///
+/// The White_Space set and the lowercasing are the pinned Unicode 17.0
+/// tables of SPEC.md §7 (`spec/label-folding/`), not the toolchain's: with
+/// those, the answer depended on the Unicode version of whatever compiled
+/// the verifier, and Go (Unicode 15.0) disagreed with Rust and TypeScript
+/// (17.0) about labels with characters added since (outside audit of 0.7.2,
+/// addendum B). On a Unicode 17.0 toolchain this is exactly
+/// `split_whitespace`, `join(" ")`, `to_lowercase`, as through 0.7.2.
 pub fn normalize_label(s: &str) -> String {
-    s.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    label::fold(s)
 }
 
 fn operator_key(w: &WitnessEntry) -> String {

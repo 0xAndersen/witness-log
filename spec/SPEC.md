@@ -600,13 +600,27 @@ Unicode full default lowercasing (`toLowercase(X)`, Unicode §3.13): the
 `SpecialCasing.txt`, so U+0130 becomes `i` U+0307 and a capital sigma
 becomes final `ς` under the Final_Sigma condition and `σ` otherwise.
 Nothing else is folded: no Unicode normalisation form, no confusables
-(see THREAT_MODEL.md). This is Rust's `split_whitespace` then
-`to_lowercase`; JavaScript's `\s` and `trim` are not White_Space, and
-Go's `strings.ToLower` omits SpecialCasing. Characters whose case
-properties changed between Unicode versions (U+0295 is no longer
-Lowercase as of Unicode 17) and characters newer than an
-implementation's Unicode tables can still normalise differently;
-directory curators should not accept labels that depend on them. `/corpus/15_evidence_and_args.json` exercises the rule.
+(see THREAT_MODEL.md).
+
+Every property this uses (White_Space, the lowercase mappings, and
+Final_Sigma's Cased and Case_Ignorable) is taken from tables pinned to
+**Unicode 17.0**, `spec/label-folding/unicode-17.0.txt` (SHA-256
+`12c2668913f4a613486f70280ee9c2621b1dfd302e6ba5fb68a9ea4fb7f9ab62`), which every verifier embeds byte for byte, not from the
+language's or toolchain's own Unicode tables. Those differ by version:
+through 0.7.2 the Go verifier, built with Unicode 15.0 tables, counted
+`AcmeꟋ` (U+A7CB, added in Unicode 16 with lowercase U+0264) and `acmeɤ`
+as two operators where the reference and TypeScript verifiers (Unicode
+17.0) counted one, and the reference's own answer depended on the Rust
+that compiled it. On a Unicode 17.0 toolchain the rule is exactly Rust's
+`split_whitespace` then `to_lowercase`. The tables also list the code
+points unassigned in Unicode 17.0 (`N` lines): a later Unicode version
+may give one a case mapping that other software would apply, so a label
+containing one cannot be folded for certain. Verifiers fold such a code
+point as itself; `witness-log directory build` and
+`registry/validate.py` refuse an `operator_org` or `compute_provider`
+containing one. The tables change only with a new SPEC version, by
+`node spec/label-folding/generate.mjs` on a Node whose Unicode is the
+pinned one. `/corpus/15_evidence_and_args.json` exercises the rule.
 
 Directory entries also carry `runtime` (`human` or `agent`) and an
 optional `compute_provider`. Diversity is scored on operator identity and

@@ -25,6 +25,7 @@
  */
 import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } from "node:crypto";
 import { EXIT_CODES, type Verdict } from "./cli.js";
+import { normalizeLabel } from "./label.js";
 import {
   echo,
   hasUnpairedSurrogate,
@@ -930,7 +931,6 @@ const MAX_NOTE_BYTES = 64 * 1024;
  * heads parse differently here (security review of 0.5.0, F10/F12).
  */
 const WHITE_SPACE = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
-const WHITE_SPACE_RUN = new RegExp(`[${WHITE_SPACE}]+`);
 const WHITE_SPACE_TRIM = new RegExp(`^[${WHITE_SPACE}]+|[${WHITE_SPACE}]+$`, "g");
 const INVALID_KEY_NAME = new RegExp(`[+${WHITE_SPACE}]`);
 
@@ -1165,15 +1165,7 @@ export function parseKnownHead(h: KnownHead | string): KnownHead {
 
 // ---------------------------------------------------------------- quorum
 
-/**
- * The reference's `normalize_label`, exactly: split on Unicode White_Space
- * runs, join with one space, then Unicode full default lowercasing
- * (`toLowerCase` applies SpecialCasing, Final_Sigma included, as Rust's
- * `str::to_lowercase` does). spec/SPEC.md §7.
- */
-function normalizeLabel(s: string): string {
-  return s.split(WHITE_SPACE_RUN).filter((x) => x !== "").join(" ").toLowerCase();
-}
+
 
 function operatorKey(w: WitnessEntry): string {
   return w.is_project_operated ? PROJECT_OPERATED_BUCKET : normalizeLabel(w.operator_org ?? "");

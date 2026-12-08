@@ -67,6 +67,32 @@ INVISIBLE = (
 )
 
 
+# Labels are folded with tables pinned to one Unicode version (SPEC.md §7,
+# spec/label-folding/). A code point unassigned in that version may get a
+# case mapping later that other software applies, so a label with one
+# cannot be folded for certain; `witness-log directory build` refuses the
+# same code points (witness_log_network::unfoldable_label_char).
+LABEL_FOLDING = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "spec", "label-folding", "unicode-17.0.txt"
+)
+
+
+def _unassigned_ranges():
+    with open(LABEL_FOLDING, encoding="utf-8") as f:
+        return [
+            (int(a, 16), int(b, 16))
+            for kind, a, b in (line.split() for line in f if line.startswith("N "))
+        ]
+
+
+UNASSIGNED = _unassigned_ranges()
+
+
+def unfoldable_chars(text: str) -> list:
+    """The code points in ``text`` unassigned in the pinned Unicode version."""
+    return [f"U+{ord(c):04X}" for c in text if any(lo <= ord(c) <= hi for lo, hi in UNASSIGNED)]
+
+
 def invisible_chars(text: str) -> list:
     """The code points in ``text`` from INVISIBLE (or U+xFFFE/U+xFFFF)."""
     bad = []
@@ -195,6 +221,13 @@ def check_entry(e, rel, allow_insecure=False):
         problems.append(f"{rel}: compute_provider must be a string or null")
     if problems and any("must be a string" in p for p in problems):
         return problems
+    for field in ("operator_org", "compute_provider"):
+        bad = unfoldable_chars(e.get(field) or "")
+        if bad:
+            problems.append(
+                f"{rel}: {field} contains {', '.join(bad)}, unassigned in Unicode 17.0, which "
+                "label folding is pinned to (SPEC.md §7): its folding is not certain"
+            )
     for field in ("name", "operator_org", "compute_provider"):
         bad = invisible_chars(e.get(field) or "")
         if bad:
