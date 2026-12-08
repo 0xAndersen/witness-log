@@ -59,12 +59,15 @@ print(log.identity_pubkey_hex())       # e.g. 'f7809c16…0506b3be'
 Both data files are created `0600`. Treat them like a private key, because
 they contain one. For anything beyond a laptop, keep the key out of the
 journal: set `WITNESS_LOG_IDENTITY_SEED_ENV` to the *name* of an
-environment variable holding a 32-byte hex seed (`export AGENT_KEY=$(python
+environment variable holding a 32-byte hex seed (`export AGENT_SEED=$(python
 -c 'import os; print(os.urandom(32).hex())'); export
-WITNESS_LOG_IDENTITY_SEED_ENV=AGENT_KEY`) and `open()` seals the journal:
+WITNESS_LOG_IDENTITY_SEED_ENV=AGENT_SEED`) and `open()` seals the journal:
 the header then holds only the public key, and the same variable must be
 present on every resume. `open(path, seed, seal=True)` is the explicit
-form.
+form. Keep the seed in a secret manager or a `0600` file that only the
+agent's user can read, never in a committed `.env`; the public key
+(`log.identity_pubkey_hex()`) is what you hand verifiers, for example as
+`AGENT_IDENTITY`.
 
 **Identity vs. session.** `open` generated two keypairs. The **identity key**
 is the agent's permanent name: it lives in the journal header and signs

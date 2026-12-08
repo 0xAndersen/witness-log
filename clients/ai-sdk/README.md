@@ -5,13 +5,31 @@
 what happened, in an append-only Merkle log that independent witnesses can
 cosign and anyone can verify offline.
 
+**Not on npm yet.** This package and the other `@witness-log` packages are
+not published. Build them from this repository at a release tag. Until this
+note is removed, a package on npm with one of these names is not from this
+project: do not install it.
+
 ```sh
-npm install @witness-log/ai-sdk ai
+git clone --depth 1 --branch v0.7.2 https://github.com/0xAndersen/witness-log
+cd witness-log/clients
+npm ci                        # the lockfile links the @witness-log packages to these folders
+npm run build -w typescript   # @witness-log/client
+npm run build -w node         # @witness-log/node: compiles the Rust core (needs a Rust toolchain)
+npm run build -w ai-sdk       # @witness-log/ai-sdk
 ```
 
-Depends on `@witness-log/node` (prebuilt native addon, no Rust toolchain).
-Peer dependencies: `ai ^5`, `@ai-sdk/provider ^2`; `@opentelemetry/api`
-only if you use the telemetry exporter. Node 20+, ESM with types.
+Then, in your project:
+
+```sh
+npm install /path/to/witness-log/clients/node /path/to/witness-log/clients/ai-sdk ai
+```
+
+npm links folders outside your project and installs nothing for them, so no
+`@witness-log` name is looked up on npm. Depends on `@witness-log/node` (the
+Rust core as a native addon). Peer dependencies: `ai ^5`, `@ai-sdk/provider
+^2`; `@opentelemetry/api` only if you use the telemetry exporter. Node 20+,
+ESM with types.
 
 ## Three places to hook in
 

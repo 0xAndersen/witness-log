@@ -23,8 +23,23 @@ ESM, typed, Node 20+.
 
 ## Install
 
+**Not on npm yet.** This package and the other `@witness-log` packages are
+not published. Build them from this repository at a release tag. Until this
+note is removed, a package on npm with one of these names is not from this
+project: do not install it.
+
 ```sh
-npm install @witness-log/client
+git clone --depth 1 --branch v0.7.2 https://github.com/0xAndersen/witness-log
+cd witness-log/clients
+npm ci                        # the lockfile links the @witness-log packages to these folders
+npm run build -w typescript
+```
+
+Then, in your project, `npm install /path/to/witness-log/clients/typescript`
+(npm links the folder and looks up no `@witness-log` name). For the CLI and
+MCP wrappers:
+
+```sh
 cargo install witness-log-cli            # only for WitnessLogCLI (or a release download)
 pip install "witness-log[mcp]"           # only for WitnessLogMCP (Python 3.10+)
 ```
@@ -35,7 +50,7 @@ pip install "witness-log[mcp]"           # only for WitnessLogMCP (Python 3.10+)
 import { verifyDossier } from "@witness-log/client";
 
 const r = verifyDossier(JSON.parse(readFileSync("dossier.json", "utf8")), {
-  identity: AGENT_KEY,                   // obtained out of band, never from the dossier
+  identity: AGENT_IDENTITY,                   // obtained out of band, never from the dossier
   directory: trusted,                    // {witnesses: [...]} YOU trust; without it the ceiling is UNANCHORED
   minWitnesses: 2,                       // or threshold: 0.66 (the default)
   subjectOrg: "Alpha Payments",          // who operates this log: its own witnesses never count as independent
@@ -98,7 +113,7 @@ import { WitnessLogCLI } from "@witness-log/client";
 
 const cli = new WitnessLogCLI();                     // $WITNESS_LOG_BIN or `witness-log` on PATH
 const r = await cli.verify("dossier.json", {
-  identity: AGENT_KEY,                               // obtained out of band, never from the dossier
+  identity: AGENT_IDENTITY,                               // obtained out of band, never from the dossier
   directory: "trusted.json",                         // witnesses YOU trust
   minWitnesses: 2,
 });

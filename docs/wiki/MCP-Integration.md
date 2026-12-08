@@ -236,9 +236,11 @@ journal file:
 {"mcpServers": {"witness-log": {
   "command": "witness-log-mcp",
   "env": {"WITNESS_LOG_HOME": "/var/lib/witness-log",
-          "WITNESS_LOG_IDENTITY_SEED_ENV": "AGENT_KEY"}}}}
+          "WITNESS_LOG_IDENTITY_SEED_ENV": "AGENT_SEED"}}}}
 ```
 
-with `AGENT_KEY` set in the environment the host launches the server
-from. Each journal is opened once per server process and kept open; a
-tool call is an append and an fsync, not a resume.
+with `AGENT_SEED` set in the environment the host launches the server
+from. Keep the seed in a secret manager or a `0600` file only that user
+can read, never in a committed `.env` or the host's config file. Each
+journal is opened once per server process and kept open; a tool call is an
+append and an fsync, not a resume.

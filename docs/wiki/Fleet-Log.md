@@ -113,6 +113,11 @@ witness-log verify dossier.json --identity "$(jq -r .identity_pubkey dossier.jso
     --directory trusted.json --accept-fleet-anchor --subject-org Acme
 ```
 
+Reading `--identity` out of the dossier is a convenience for this demo. In
+a real check the identity comes from *your* configuration, not from the
+file being checked; reading it out of the dossier only proves the dossier
+is consistent with itself.
+
 The last command printed, in a run of this sequence:
 
 ```

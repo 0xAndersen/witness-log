@@ -592,11 +592,44 @@ fn reported_identity(claimed: &str) -> String {
     format!("{cut}\u{2026}")
 }
 
+/// The largest integer a JavaScript number holds exactly
+/// (`Number.MAX_SAFE_INTEGER`, 2^53 - 1).
+pub const JS_MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// `v` with every integer a JavaScript number cannot hold exactly (above
+/// 2^53 - 1, or below its negation) written as its decimal string; every
+/// other value unchanged. A dossier's u64 fields (a timestamp, a tree size)
+/// are whatever the file says, and `serde_wasm_bindgen`'s JSON-compatible
+/// serializer refuses such a number outright, so one junk receipt made the
+/// page say "Cannot verify" for a dossier the CLI verifies. As a string the
+/// value reaches the page exactly; the Go build's wrapper
+/// (`web/witness_log_go.js`) reads its JSON the same way.
+pub fn js_safe(v: Value) -> Value {
+    match v {
+        Value::Number(n) => {
+            let unsafe_int = match (n.as_u64(), n.as_i64()) {
+                (Some(u), _) => u > JS_MAX_SAFE_INTEGER,
+                (None, Some(i)) => i.unsigned_abs() > JS_MAX_SAFE_INTEGER,
+                _ => false,
+            };
+            if unsafe_int {
+                Value::String(n.to_string())
+            } else {
+                Value::Number(n)
+            }
+        }
+        Value::Array(a) => Value::Array(a.into_iter().map(js_safe).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, js_safe(v))).collect()),
+        other => other,
+    }
+}
+
 fn to_js(v: Value) -> Result<JsValue, JsValue> {
     // json_compatible(): objects become plain JS objects, not `Map`s, so
     // the page reads `result.verdict` the same way for both engines.
     use serde::Serialize;
-    v.serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+    js_safe(v)
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 

@@ -118,7 +118,7 @@ ARCH=$(uname -m)            # x86_64 or aarch64
 ) && echo "witness-log $VER verified and installed"
 ```
 
-No GitHub login on this machine: releases from v0.7.2 on carry the same
+No GitHub login on this machine: releases from v0.7.3 on carry the same
 attestation as a Sigstore bundle. Inside the block, replace the
 `gh attestation verify` command with these lines (`pip install sigstore`
 first; SECURITY.md has the cosign equivalent):

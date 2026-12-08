@@ -1,7 +1,7 @@
 # Quickstart: TypeScript / Node.js
 
-From `npm install` to a verified, erasable, witnessed audit trail, with no
-Rust toolchain, no Python and no CLI on the machine. The same model as the
+From a build of this repository to a verified, erasable, witnessed audit
+trail, with no Python and no CLI on the machine. The same model as the
 [Python quickstart](Quickstart-Python); read [Concepts](Concepts) first if
 you want the vocabulary.
 
@@ -15,26 +15,49 @@ Three packages, all ESM with types, Node 20+:
 
 | package | what it is | needs |
 |---|---|---|
-| [`@witness-log/node`](https://github.com/0xAndersen/witness-log/tree/main/clients/node) | the log: `openLog`, append, `forget`, `disclose`, `exportDossier`, `submit`, both verifiers. The Rust core as a prebuilt native addon (Linux x64/arm64, macOS x64/arm64, Windows x64). | nothing else |
+| [`@witness-log/node`](https://github.com/0xAndersen/witness-log/tree/main/clients/node) | the log: `openLog`, append, `forget`, `disclose`, `exportDossier`, `submit`, both verifiers. The Rust core as a native addon (napi-rs). | a Rust toolchain to build it, until it is on npm |
 | [`@witness-log/ai-sdk`](https://github.com/0xAndersen/witness-log/tree/main/clients/ai-sdk) | Vercel AI SDK v5: `witnessTools`, `witnessMiddleware`, `witnessTelemetry` | `ai ^5` |
 | [`@witness-log/client`](https://github.com/0xAndersen/witness-log/tree/main/clients/typescript) | the pure-TypeScript verifier (`verifyDossier`), plus typed wrappers for the CLI and the MCP server | nothing, for verifying |
-
-Fastest start: `npm create witness-log my-agent` (or `-- --template ai-sdk`)
-generates a project with all of the below wired up and tested.
 
 ---
 
 ## 0. Install
 
+**Not on npm yet.** None of these packages, nor `create-witness-log`, is
+published. Build them from this repository at a release tag. Until this
+note is removed, a package on npm with one of these names is not from this
+project: do not install it.
+
 ```sh
-npm install @witness-log/node
+git clone --depth 1 --branch v0.7.2 https://github.com/0xAndersen/witness-log
+cd witness-log/clients
+npm ci                        # the lockfile links the @witness-log packages to these folders
+npm run build -w typescript   # @witness-log/client
+npm run build -w node         # @witness-log/node: compiles the Rust core (needs a Rust toolchain)
+npm run build -w ai-sdk       # @witness-log/ai-sdk
+```
+
+Then, in your project:
+
+```sh
+npm install /path/to/witness-log/clients/node
 node -e 'import("@witness-log/node").then(m => console.log(m.nativeVersion()))'
 ```
 
-`npm install` picks the platform package for your OS and CPU from
-`optionalDependencies`; nothing is compiled. Why Rust underneath? The
-hashing, Merkle construction and Ed25519 code is the part that must be
-identical across every language and every verifier, forever; one
+npm links a folder outside your project and installs nothing for it, so no
+`@witness-log` name is looked up on npm.
+
+Fastest start instead: a project with all of the below wired up and
+tested, linked to your build (run from `witness-log/clients`):
+
+```sh
+node create-witness-log/bin/create-witness-log.js ../../my-agent --local .   # --template ai-sdk for the AI SDK
+cd ../../my-agent && npm install && npm start && npm test
+```
+
+Why Rust underneath? The hashing, Merkle construction and Ed25519 code is
+the part that must be identical across every language and every verifier,
+forever; one
 implementation with a conformance corpus ([Spec and interop](Spec-and-Interop))
 is how that is kept true. The TypeScript layer adds conveniences (string
 and JSON payloads, `step`, `submit` over `fetch`) and one deliberate
@@ -66,6 +89,13 @@ bytes); add `seal: true` and the seed is never written to disk: the header
 holds only the public key, and every open needs the seed from wherever you
 keep secrets (a KMS, an environment variable). `log.identityBytes()` gives
 the seed of an unsealed journal if you want to move to that mode later.
+
+**Where this runs.** The writer needs a persistent local disk and one
+writer per identity: the journal is the log's history, and witnesses
+remember the last head they cosigned. A serverless function that starts
+from a fresh `/tmp` each time with a reused identity rebuilds a different
+history, and witnesses answer it with `409`/`422` from then on. Edge
+runtimes (no native addon, no persistent file system) have no writer yet.
 
 ---
 
@@ -205,13 +235,19 @@ jq -s '{witnesses: .}' w1.json w2.json > trusted.json
 Then:
 
 ```ts
+import { readFileSync } from "node:fs";
+
 const r = await log.submit("trusted.json", { want: 8, min: 2 });
 console.log(r.ok, r.cosignatures, r.outcomes);              // per witness: 200, or 409/422/429/0 with a reason
 if (r.ok) writeFileSync("dossier.json", JSON.stringify(r.dossier));
 
-const v = verifyDossier(r.dossier!, { directory: "trusted.json", identity: log.identityPubkey, minWitnesses: 2 });
+const trusted = readFileSync("trusted.json", "utf8");
+const v = verifyDossier(r.dossier!, { directory: trusted, identity: log.identityPubkey, minWitnesses: 2 });
 console.log(v.verdict, v.report.quorum?.independent_operators_represented);   // WITNESSED [ 'testnet-a', 'testnet-b', 'testnet-c' ] (by hand: 'org one', 'org two')
 ```
+
+`submit` takes the directory as a path, JSON text or an object; the
+verifiers take JSON text or an object, never a path, so read the file first.
 
 `submit` is the same procedure as `witness-log witness submit` and the
 Python `Witnesser`: it pins the head, picks witnesses diversity-first,

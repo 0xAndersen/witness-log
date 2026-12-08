@@ -146,7 +146,7 @@ curl -s http://127.0.0.1:7380/health    # ok
 ```
 
 Run a version tag, never `:latest`, and upgrade on purpose. Release images
-from 0.7.2 on carry a build-provenance attestation from `docker.yml`;
+from 0.7.3 on carry a build-provenance attestation from `docker.yml`;
 check it first, and to run exactly what you checked, use the digest it
 reports (`ghcr.io/0xandersen/witness-log:0.7.2@sha256:<digest>`):
 

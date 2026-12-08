@@ -235,7 +235,7 @@ in four lines ([`AGENT_OPERATOR.md` §4](https://github.com/0xAndersen/witness-l
 request then comes from the proxy. A tunnel works the same way (below).
 
 Run a version tag, not `:latest`, and upgrade on purpose. Release images
-from 0.7.2 on carry a build-provenance attestation from the project's
+from 0.7.3 on carry a build-provenance attestation from the project's
 `docker.yml` workflow; check it before the first run (needs the
 [GitHub CLI](https://cli.github.com/), signed in):
 
@@ -288,7 +288,7 @@ ARCH=$(uname -m)                         # x86_64 or aarch64
 # Or build it: cargo install --locked witness-log-cli
 ```
 
-No GitHub login: from v0.7.2 each release also has
+No GitHub login: from v0.7.3 each release also has
 `witness-log-<tag>.sigstore.json`, and `python3 -m sigstore verify github`
 (pip package `sigstore`) or `cosign verify-blob-attestation` checks it
 against the public Sigstore instance instead of the `gh` line; the exact

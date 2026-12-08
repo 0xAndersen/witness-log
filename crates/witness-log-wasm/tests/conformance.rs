@@ -6,7 +6,10 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
-use witness_log_wasm::{bind_value, verify_disclosure_value, verify_dossier_value, VerifyOptions};
+use witness_log_wasm::{
+    bind_value, js_safe, verify_disclosure_value, verify_dossier_value, VerifyOptions,
+    JS_MAX_SAFE_INTEGER,
+};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -900,5 +903,73 @@ fn bind_reports_a_long_claimed_identity_cut_as_the_cli_does() {
         err.len() < 1_000 && err.contains(&cut),
         "{} bytes",
         err.len()
+    );
+}
+
+/// Every number in `v` is one a JavaScript number holds exactly.
+fn all_numbers_js_safe(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => match (n.as_u64(), n.as_i64()) {
+            (Some(u), _) => u <= JS_MAX_SAFE_INTEGER,
+            (None, Some(i)) => i.unsigned_abs() <= JS_MAX_SAFE_INTEGER,
+            _ => true,
+        },
+        Value::Array(a) => a.iter().all(all_numbers_js_safe),
+        Value::Object(o) => o.values().all(all_numbers_js_safe),
+        _ => true,
+    }
+}
+
+#[test]
+fn a_junk_receipt_with_a_huge_timestamp_reaches_the_page_exactly() {
+    // A receipt nobody signed, claiming u64::MAX as its time and tree size:
+    // the verdict is the golden dossier's own (the receipt does not verify
+    // and counts for nothing), and what the page receives holds the value
+    // exactly, as a string, where serde_wasm_bindgen refused the whole
+    // result and the page said "Cannot verify".
+    let mut d = read_json("clients/go/testdata/c2sp/a.json");
+    let mut junk = d["witness_receipts"][0].clone();
+    junk["witnessed_at_ms"] = json!(u64::MAX);
+    junk["tree_size"] = json!(u64::MAX);
+    junk["signature"] = json!("00".repeat(64));
+    d["witness_receipts"].as_array_mut().unwrap().push(junk);
+    let dir = read("clients/go/testdata/c2sp/trusted.json");
+    let want = verify_dossier_value(
+        &read("clients/go/testdata/c2sp/a.json"),
+        Some(&dir),
+        &VerifyOptions::default(),
+    )
+    .unwrap();
+    let got = verify_dossier_value(&d.to_string(), Some(&dir), &VerifyOptions::default()).unwrap();
+    assert_eq!(got["verdict"], want["verdict"]);
+    assert_eq!(got["exit_code"], want["exit_code"]);
+    assert!(!all_numbers_js_safe(&got));
+    let safe = js_safe(got.clone());
+    assert!(all_numbers_js_safe(&safe));
+    let r = &safe["summary"]["receipts"][2];
+    assert_eq!(r["witnessed_at_ms"], json!("18446744073709551615"));
+    assert_eq!(r["tree_size"], json!("18446744073709551615"));
+    assert_eq!(r["signature_valid"], json!(false));
+    // Everything a JavaScript number holds stays a number.
+    assert_eq!(safe["exit_code"], got["exit_code"]);
+    assert_eq!(safe["summary"]["checkpoint"], got["summary"]["checkpoint"]);
+    assert_eq!(safe["report"], got["report"]);
+}
+
+#[test]
+fn js_safe_writes_only_unsafe_integers_as_strings() {
+    let max = JS_MAX_SAFE_INTEGER;
+    let neg = -(max as i64);
+    let v = json!({
+        "a": max, "b": max + 1, "c": neg, "d": neg - 1,
+        "e": [0.5, 1e300, u64::MAX, i64::MIN], "f": "9007199254740993", "g": null, "h": true,
+    });
+    assert_eq!(
+        js_safe(v),
+        json!({
+            "a": max, "b": "9007199254740992", "c": neg, "d": "-9007199254740992",
+            "e": [0.5, 1e300, "18446744073709551615", "-9223372036854775808"],
+            "f": "9007199254740993", "g": null, "h": true,
+        })
     );
 }

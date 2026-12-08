@@ -14,6 +14,10 @@ Exports (`wasm-bindgen`, `--target web`):
 | `bind(a_json, b_json)` | the `witness-log bind` matching with its exit code |
 | `version()` | crate version |
 
+An integer in a result that a JavaScript number cannot hold exactly (above
+2^53 - 1, such as a junk receipt's timestamp) is returned as its decimal
+string (`js_safe`); every other number is a number.
+
 Every export has a pure-Rust twin (`*_value`) returning `serde_json::Value`,
 which is what `tests/conformance.rs` runs on the host against the corpus
 (the verification vector `13_verdicts.json` included) and the golden

@@ -75,7 +75,7 @@ sha256sum --ignore-missing -c SHA256SUMS
 ```
 
 **Without a GitHub login.** `gh attestation verify` needs a signed-in
-GitHub CLI. Releases from v0.7.2 on also carry the attestation as a
+GitHub CLI. Releases from v0.7.3 on also carry the attestation as a
 Sigstore bundle, `witness-log-<tag>.sigstore.json` (one bundle covering
 every asset), which either tool below checks against the public Sigstore
 instance, with no GitHub account: the certificate must name
@@ -111,16 +111,17 @@ runners.
 
 The GitHub Action, the project's Docker image build, `cloud-init.yaml`'s
 CI pin check and `publish-crates.yml` run that check themselves
-(`.github/scripts/verify-release.sh`). Release images from 0.7.2 on carry
+(`.github/scripts/verify-release.sh`). Release images from 0.7.3 on carry
 their own attestation from `.github/workflows/docker.yml`:
 
 ```sh
-gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.2 --repo 0xAndersen/witness-log \
+gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.3 --repo 0xAndersen/witness-log \
   --signer-workflow 0xAndersen/witness-log/.github/workflows/docker.yml --deny-self-hosted-runners
 ```
 
-PyPI wheels carry PEP 740 attestations from Trusted Publishing; npm
-packages carry npm provenance.
+PyPI wheels carry PEP 740 attestations from Trusted Publishing. The npm
+packages are not published yet; build them from a release tag
+(`docs/wiki/Quickstart-TypeScript.md`).
 
 ## Known, disclosed limitations
 

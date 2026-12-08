@@ -142,7 +142,7 @@ says both.
 ## Five verdicts, as exit codes
 
 ```
-witness-log verify dossier.json --identity "$AGENT_KEY" --directory trusted.json || exit 1
+witness-log verify dossier.json --identity "$AGENT_IDENTITY" --directory trusted.json || exit 1
 ```
 
 | exit | verdict | means |
