@@ -1,10 +1,29 @@
 # create-witness-log
 
+**Not on npm yet.** This package and the `@witness-log` packages its
+projects use are not published, so `npm create witness-log` does not work.
+Until this note is removed, a package on npm with one of these names is not
+from this project: do not run or install it. Build from this repository at
+a release tag and generate with `--local`, which links the project to your
+build:
+
 ```sh
-npm create witness-log my-agent                          # plain template
-npm create witness-log my-agent -- --template ai-sdk     # Vercel AI SDK template
-cd my-agent && npm install && npm start && npm test
+git clone --depth 1 --branch v0.7.2 https://github.com/0xAndersen/witness-log
+cd witness-log/clients
+npm ci                        # the lockfile links the @witness-log packages to these folders
+npm run build -w typescript   # @witness-log/client
+npm run build -w node         # @witness-log/node: compiles the Rust core (needs a Rust toolchain)
+npm run build -w ai-sdk       # @witness-log/ai-sdk
 ```
+
+```sh
+node create-witness-log/bin/create-witness-log.js ../../my-agent --local .                       # plain template
+node create-witness-log/bin/create-witness-log.js ../../my-agent --local . --template ai-sdk     # Vercel AI SDK template
+cd ../../my-agent && npm install && npm start && npm test
+```
+
+Without `--local`, the generated `package.json` names the packages by
+their npm names and `npm install` would fetch whatever npm has under them.
 
 Generates a minimal Node.js project that appends to a
 [witness-log](https://github.com/0xAndersen/witness-log), exports a
@@ -22,8 +41,8 @@ Templates:
   key; swap in a real model when ready.
 
 Options: `--template <plain|ai-sdk>`, `--install` (run `npm install`),
-`--local <dir>` (use the packages from a checkout of `clients/`, for
-development). The generated README explains how to get the record
+`--local <dir>` (use the packages from a checkout of `clients/`; needed
+until they are on npm). The generated README explains how to get the record
 cosigned by witnesses.
 
 ## Tests

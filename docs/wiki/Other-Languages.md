@@ -1,18 +1,21 @@
 # Other languages: TypeScript, Go, Java, anything
 
-Native bindings exist for Rust, Python and Node.js. Everyone else has two
-routes today, both complete, and a third on the [Roadmap](Roadmap).
+Native bindings exist for Rust, Python and Node.js (Node's is in this
+repository but not on npm yet; see below). Everyone else has two routes
+today, both complete.
 
 ## TypeScript / Node.js
 
-Three npm packages; the [TypeScript quickstart](Quickstart-TypeScript) walks
-through them.
+Three packages; the [TypeScript quickstart](Quickstart-TypeScript) walks
+through them. They are not on npm yet: build them from this repository at a
+release tag ([how](Quickstart-TypeScript#0-install)). Until this note is
+removed, a package on npm with one of these names is not from this project.
 
-- `@witness-log/node` (`clients/node`): the Rust core as a prebuilt
-  napi-rs addon. `openLog`, `appendIntent`/`appendResult`/`appendMemory`,
+- `@witness-log/node` (`clients/node`): the Rust core as a napi-rs addon.
+  `openLog`, `appendIntent`/`appendResult`/`appendMemory`,
   `step`, `forget`, `disclose`, `exportDossier`, `submit` to witnesses over
   `fetch`, `verifyDossier` (pure TypeScript) and `verifyDossierNative` (the
-  Rust verifier). No Rust toolchain, no Python, no CLI.
+  Rust verifier). No Python, no CLI.
 - `@witness-log/ai-sdk` (`clients/ai-sdk`): Vercel AI SDK v5.
   `witnessTools(tools, log)`, `witnessMiddleware(log)`, `witnessTelemetry(log)`.
 - `@witness-log/client` (`clients/typescript`): the pure-TypeScript
@@ -29,8 +32,10 @@ const v = verifyDossier(dossier, { identity: log.identityPubkey, directory: trus
 if (!v.ok) throw new Error(v.verdict);   // ok: WITNESSED with exit 0; v.exitCode is 0/11/10/20/30/40
 ```
 
-`npm create witness-log my-agent` generates a working project (plain or
-`--template ai-sdk`).
+`clients/create-witness-log` generates a working project (plain or
+`--template ai-sdk`) linked to your build:
+`node create-witness-log/bin/create-witness-log.js ../../my-agent --local .`
+from `witness-log/clients`.
 
 ## Route 1: MCP (any language with an MCP client)
 
@@ -67,6 +72,14 @@ await wl.callTool({ name: "record_result", arguments: {
 Vercel AI SDK users can also expose the server's tools directly to the
 model with `experimental_createMCPClient` and instruct it to record steps.
 
+To get witnessed, call `submit_to_witnesses`. Its `directory` argument is
+a directory object (`{"witnesses": [...]}`), not a path; better, pin the
+directory in the server's configuration and pass none
+([MCP integration](MCP-Integration#pin-the-trust-anchor)). Witnesses on
+loopback or private addresses are refused in a directory passed in the
+call, so a local testnet needs a pinned directory (or
+`$WITNESS_LOG_HOME/witnesses.json`).
+
 ## Route 2: the CLI (any language, no Python)
 
 Write the dossier yourself and verify with the binary. The dossier is
@@ -92,8 +105,8 @@ match byte for byte (`--reference` defaults to `./corpus`, so it can be
 omitted when run from a checkout). The reference generator is
 `crates/witness-log-core/examples/generate_corpus.rs`.
 
-## Route 3 (roadmap): native packages
+## Native packages beyond these
 
-`@witness-log/core` (napi-rs, same Rust core) and a Go module are the
-next bindings; the C ABI they share is tracked in the roadmap. If you need
-one, say so in Discussions: demand decides order.
+Go has an independent verifier, [`clients/go`](Quickstart-Go), but no
+writer. Other languages have no native package yet; if you need one, say
+so in Discussions: demand decides order.

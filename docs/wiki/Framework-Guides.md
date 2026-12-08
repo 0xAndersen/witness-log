@@ -27,6 +27,27 @@ has one.
 `crewai` (its `mcp<2` pin conflicts with the `mcp` extra; give it its own
 environment).
 
+**TypeScript.** The Node packages are not on npm yet; build them from this
+repository ([Quickstart: TypeScript](Quickstart-TypeScript#0-install)).
+
+| framework | package | adapter | handoff |
+|---|---|---|---|
+| Vercel AI SDK v5 | `@witness-log/ai-sdk` | `witnessTools(tools, log)` around each tool's `execute`; `witnessMiddleware(log)` at the model boundary; `witnessTelemetry(log)` as a span exporter ([README](https://github.com/0xAndersen/witness-log/tree/main/clients/ai-sdk)) | – |
+| an MCP SDK `Client` you call tools through (a gateway) | `@witness-log/node` | `log.step` around `client.callTool` ([README](https://github.com/0xAndersen/witness-log/tree/main/clients/node), below) | – |
+
+```ts
+import { openLog } from "@witness-log/node";
+
+const log = openLog("gateway.jsonl");
+const callTool = client.callTool.bind(client);   // client: an @modelcontextprotocol/sdk Client
+client.callTool = (params, ...rest) =>
+  log.step(params.name, () => callTool(params, ...rest), { args: params.arguments ?? null });
+```
+
+A tool error the server reports comes back as a result with `isError: true`,
+not as a throw, so it is recorded with outcome `ok` and that result as its
+value; a transport failure throws and is recorded as `error`.
+
 What is common to all of them:
 
 - **Pairing by the framework's call id.** Two parallel calls of one tool

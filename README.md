@@ -172,9 +172,10 @@ it is WITNESSED. [GitHub Action](docs/wiki/GitHub-Action.md).
 quorum, dossiers, verdicts). `cargo run -p witness-log-core --example quickstart` is the whole integration in
 one file. [Quickstart: Rust](docs/wiki/Quickstart-Rust.md).
 
-**Node.js.** `@witness-log/node` is the Rust core as a prebuilt addon; `@witness-log/ai-sdk` wraps Vercel AI
-SDK tools, middleware and telemetry; `npm create witness-log` scaffolds a project.
-[Quickstart: TypeScript](docs/wiki/Quickstart-TypeScript.md).
+**Node.js.** `@witness-log/node` is the Rust core as a native addon; `@witness-log/ai-sdk` wraps Vercel AI
+SDK tools, middleware and telemetry; `create-witness-log` scaffolds a project. These are not on npm yet: build
+them from this repository at a release tag, as the [TypeScript quickstart](docs/wiki/Quickstart-TypeScript.md#0-install)
+shows. Until this note is removed, a package on npm with one of these names is not from this project.
 
 **Go and the browser.** [`clients/go`](clients/go) is an independent verifier written from the spec and checked
 against the Rust CLI on every commit; [`web/`](web) verifies a dossier in the browser with nothing installed.

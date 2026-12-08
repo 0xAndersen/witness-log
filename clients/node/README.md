@@ -3,17 +3,29 @@
 [witness-log](https://github.com/0xAndersen/witness-log) for Node.js: an
 append-only Merkle audit log for AI agents, signed by the agent's identity
 key, erasable per entry, cosignable by independent witnesses, verifiable
-offline by anyone. The Rust core ships as a prebuilt native addon
-(napi-rs), so `npm install` is the whole setup: no Rust toolchain, no
-Python, no CLI.
+offline by anyone. The Rust core is a native addon (napi-rs): no Python,
+no CLI. Node 20+, ESM with types.
+
+**Not on npm yet.** This package, its platform packages
+(`@witness-log/node-linux-x64-gnu` and so on) and the other `@witness-log`
+packages are not published. Build them from this repository at a release
+tag. Until this note is removed, a package on npm with one of these names
+is not from this project: do not install it.
 
 ```sh
-npm install @witness-log/node
+git clone --depth 1 --branch v0.7.2 https://github.com/0xAndersen/witness-log
+cd witness-log/clients
+npm ci                        # the lockfile links the @witness-log packages to these folders
+npm run build -w typescript   # @witness-log/client
+npm run build -w node         # @witness-log/node: compiles the Rust core (needs a Rust toolchain)
+npm run build -w ai-sdk       # @witness-log/ai-sdk
 ```
 
-Prebuilt for Linux x64/arm64 (glibc), macOS x64/arm64 and Windows x64, as
-`optionalDependencies` (`@witness-log/node-linux-x64-gnu` and so on). Node
-20+, ESM with types.
+Then, in your project, `npm install /path/to/witness-log/clients/node`. npm
+links a folder outside your project and installs nothing for it, so no
+`@witness-log` name is looked up on npm. Once published, prebuilt binaries
+for Linux x64/arm64 (glibc), macOS x64/arm64 and Windows x64 will come as
+`optionalDependencies`.
 
 ## Record, export, verify
 
@@ -95,10 +107,13 @@ state)` (SPEC §3.1), `appendAuthorizationEvent(kind, counterparty, scope)`
 ## Get witnessed
 
 ```ts
-const r = await log.submit("trusted.json", { want: 8, min: 2 });
+import { readFileSync, writeFileSync } from "node:fs";
+
+const r = await log.submit("trusted.json", { want: 8, min: 2 });   // submit takes a path, JSON text or an object
 // r.ok, r.cosignatures, r.outcomes (per witness: status 200 / 409 / 422 / 429 / 0 + error), r.dossier
 if (r.ok) writeFileSync("dossier.json", JSON.stringify(r.dossier));
-verifyDossier(r.dossier, { directory: "trusted.json", identity: log.identityPubkey, minWitnesses: 2 }).verdict;
+const trusted = readFileSync("trusted.json", "utf8");               // the verifiers take JSON text or an object, not a path
+verifyDossier(r.dossier, { directory: trusted, identity: log.identityPubkey, minWitnesses: 2 }).verdict;
 // WITNESSED once two witnesses from two different operator_org values cosigned
 ```
 
