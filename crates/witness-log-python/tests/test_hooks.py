@@ -243,6 +243,116 @@ def test_autostart_does_not_run_code_from_the_working_directory(tmp_path):
     assert not marker.exists()
 
 
+def test_a_socket_path_too_long_is_reported_at_once(tmp_path, capsys):
+    """Through 0.7.2 an AF_UNIX path over the OS limit surfaced only as "did
+    not come up within 5s", and each try resumed the journal (one more key
+    binding per hook call)."""
+    journal = str(tmp_path / "j.jsonl")
+    wl.open(journal).close()
+    lines = len(open(journal).readlines())
+    sock = str(tmp_path / ("d" * 120) / "s.sock")
+    t0 = time.monotonic()
+    assert hook.main(["--autostart", "--journal", journal, "--socket", sock], stdin=io.StringIO('{"tool": "x"}')) == 0
+    assert time.monotonic() - t0 < 2.0
+    assert "too long for a Unix socket" in capsys.readouterr().err
+    with pytest.raises(OSError, match="too long"):
+        hookd.Hookd(journal, sock)
+    assert len(open(journal).readlines()) == lines  # never resumed
+
+
+def test_a_daemon_that_cannot_start_says_why(tmp_path, capsys):
+    """The daemon's stderr goes to <socket>.log (0600) and the hook quotes it."""
+    journal = str(tmp_path / "j.jsonl")
+    wl.open(journal).close()
+    lines = len(open(journal).readlines())
+    sock = str(tmp_path / "s.sock")
+    argv = ["--autostart", "--journal", journal, "--socket", sock, "--expect-identity", "ab" * 32, "--strict"]
+    t0 = time.monotonic()
+    assert hook.main(argv, stdin=io.StringIO('{"tool": "x"}')) == 2
+    err = capsys.readouterr().err
+    assert time.monotonic() - t0 < 4.0
+    assert "exited with status 2" in err and sock + ".log" in err and "not the expected" in err, err
+    assert oct(os.stat(sock + ".log").st_mode & 0o777) == "0o600"
+    assert len(open(journal).readlines()) == lines
+
+
+def test_expect_identity_never_records_under_another_identity(tmp_path, capsys):
+    """Delete-everything: the agent removes the journal and its state, and
+    autostart used to create a new identity that open-enrollment witnesses
+    then cosigned. With --expect-identity nothing is created or recorded."""
+    journal = str(tmp_path / "j.jsonl")
+    log = wl.open(journal)
+    ident = log.identity_pubkey_hex()
+    log.close()
+    # The daemon refuses another identity, and creating a journal in place of a deleted one.
+    with pytest.raises(OSError, match="not the expected"):
+        hookd.Hookd(journal, str(tmp_path / "a.sock"), expect_identity="cd" * 32)
+    with pytest.raises(OSError, match="refusing to create"):
+        hookd.Hookd(str(tmp_path / "gone.jsonl"), str(tmp_path / "a.sock"), expect_identity=ident)
+    assert not (tmp_path / "gone.jsonl").exists()
+    with pytest.raises(ValueError, match="64 hex"):
+        hookd.Hookd(journal, str(tmp_path / "a.sock"), expect_identity="xyz")
+    # The right identity runs; the hook checks the running daemon's identity too.
+    sock = str(tmp_path / "s.sock")
+    try:
+        assert hook.main(["--autostart", "--journal", journal, "--socket", sock, "--expect-identity", ident.upper()],
+                         stdin=io.StringIO('{"tool": "x"}')) == 0
+        assert hook.request(sock, {"op": "status"})["leaf_count"] == 1
+        assert hook.main(["--socket", sock, "--expect-identity", "cd" * 32, "--strict"], stdin=io.StringIO('{"tool": "y"}')) == 2
+        assert "records under identity" in capsys.readouterr().err
+        assert hook.request(sock, {"op": "status"})["leaf_count"] == 1
+    finally:
+        hook.request(sock, {"op": "shutdown"})
+    # install pins the existing journal's identity, with the script's absolute path.
+    out = io.StringIO()
+    hook.main(["install", "claude-code", "--journal", journal, "--strict", "--directory", "t.json"], stdout=out)
+    body = "\n".join(line for line in out.getvalue().splitlines() if not line.startswith("#"))
+    command = json.loads(body)["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    args = shlex.split(command)
+    assert os.path.isabs(args[0]) and args[0].endswith("witness-log-hook")
+    assert args[args.index("--expect-identity") + 1] == ident and "--strict" in args
+    assert args[args.index("--submit-every") + 1] == "1" and os.path.isabs(args[args.index("--directory") + 1])
+    assert "FAILS OPEN" in out.getvalue() or "--strict" in command
+
+
+def test_submit_is_ok_only_when_enough_witnesses_cosigned(tmp_path):
+    """Through 0.7.2 the submit op said ok:true although every witness
+    refused (422: the history contradicts what it cosigned)."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Refuse(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(422)
+            self.end_headers()
+            self.wfile.write(b"inconsistent with what I cosigned")
+
+        def log_message(self, *a):
+            pass
+
+    servers = [ThreadingHTTPServer(("127.0.0.1", 0), Refuse) for _ in range(2)]
+    for s in servers:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        entries = [
+            json.loads(wl.witness_entry_independent(f"w{i}.test/w", f"Org {i}", f"http://127.0.0.1:{s.server_address[1]}", f"{i + 1:02x}" * 32))
+            for i, s in enumerate(servers)
+        ]
+        directory = tmp_path / "dir.json"
+        directory.write_text(json.dumps({"witnesses": entries}))
+        d = hookd.Hookd(str(tmp_path / "j.jsonl"), str(tmp_path / "s.sock"), directory=str(directory))
+        try:
+            d.log.append_intent(b"x")
+            r = d.handle({"op": "submit"})
+        finally:
+            d.close()
+        assert r["ok"] is False and len(r["refused"]) == 2 and "422" in r["error"], r
+        assert r["cosignatures"] == 0 and r["min_witnesses"] == 2
+    finally:
+        for s in servers:
+            s.shutdown()
+
+
 def test_daemon_command_and_environment():
     cmd = hook.daemon_command("s.sock", "~/j.jsonl", directory="d.json", submit_every=3)
     assert cmd[:3] == [sys.executable, "-m", "witness_log.hookd"]

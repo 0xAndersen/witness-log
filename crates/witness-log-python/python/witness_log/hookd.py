@@ -51,7 +51,7 @@ import tempfile
 import threading
 from typing import Any, Dict, List, Optional
 
-from . import canonical_json, normalize_label
+from . import _core, canonical_json, identity_seed_from_env, normalize_label
 from . import open as open_journal
 from ._fs import write_private
 
@@ -108,6 +108,88 @@ def check_private_dir(path: str) -> str:
     return path
 
 
+#: sockaddr_un.sun_path: 108 bytes on Linux, 104 on macOS and the BSDs,
+#: including the terminating NUL.
+SUN_PATH_MAX = 108 if sys.platform.startswith("linux") else 104
+# bind() first binds a staged name, <dir>/.hookd-XXXXXXXX/s, then renames it.
+_STAGED_EXTRA = len("/.hookd-XXXXXXXX/s")
+
+
+def socket_path_problem(socket_path: str) -> Optional[str]:
+    """Why ``socket_path`` cannot be bound, or None. A Unix socket path is
+    limited to :data:`SUN_PATH_MAX` bytes (with the NUL): through 0.7.2 a
+    longer one surfaced only as the daemon "did not come up"."""
+    path = os.path.abspath(os.path.expanduser(socket_path))
+    longest = max(len(os.fsencode(path)), len(os.fsencode(os.path.dirname(path))) + _STAGED_EXTRA)
+    if longest >= SUN_PATH_MAX:
+        return (
+            f"the socket path {path} is too long for a Unix socket ({longest} bytes with the daemon's staging name; "
+            f"the limit is {SUN_PATH_MAX - 1}): pass a shorter --socket"
+        )
+    return None
+
+
+def _refuse_live_socket(socket_path: str) -> None:
+    """Raise if a daemon already answers on ``socket_path``."""
+    if not os.path.exists(socket_path):
+        return
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        probe.settimeout(0.5)
+        probe.connect(socket_path)
+    except OSError:
+        return  # stale: bind() replaces it
+    finally:
+        probe.close()
+    raise OSError(f"another witness-log-hookd is already listening on {socket_path}")
+
+
+def journal_identity(journal: str) -> Optional[str]:
+    """The identity public key (hex) ``journal`` is bound to, read from its
+    header line without resuming it (a resume appends a key binding), or
+    None when there is no journal. Raises ``ValueError`` for a header that
+    does not parse."""
+    try:
+        with open(journal, "rb") as f:
+            first = f.readline()
+    except FileNotFoundError:
+        return None
+    try:
+        head = json.loads(first)
+        if head.get("identity_pubkey_hex"):
+            return str(head["identity_pubkey_hex"]).lower()
+        return _core.WitnessLog.resume(bytes.fromhex(head["identity_bytes_hex"]), 0).identity_pubkey_hex()
+    except (ValueError, KeyError, TypeError, AttributeError, _core.WitnessLogError) as e:
+        raise ValueError(f"{journal}: unreadable journal header ({e})") from e
+
+
+def check_expected_identity(journal: str, expected: Optional[str]) -> Optional[str]:
+    """With ``expected`` (64 hex), refuse a journal bound to another
+    identity, and refuse to create one unless the identity seed configured
+    in the environment (``WITNESS_LOG_IDENTITY_SEED_ENV``) is that identity:
+    an agent that deleted the journal and its state must not get a fresh
+    identity that witnesses with open enrollment then cosign. Returns the
+    normalised expectation."""
+    if not expected:
+        return None
+    want = expected.strip().lower()
+    if len(want) != 64 or any(c not in "0123456789abcdef" for c in want):
+        raise ValueError(f"--expect-identity must be 64 hex characters, got {expected!r}")
+    have = journal_identity(journal)
+    if have is None:
+        seed = identity_seed_from_env()
+        have = _core.WitnessLog.resume(seed, 0).identity_pubkey_hex() if seed is not None else None
+        if have != want:
+            raise OSError(
+                f"refusing to create {journal}: it does not exist, and a new journal would get a new identity, not "
+                f"the expected {want}. If the journal was deleted, restore it (its witnessed history is what "
+                "counts); start without --expect-identity only to begin a new identity on purpose"
+            )
+    elif have != want:
+        raise OSError(f"refusing {journal}: it is bound to identity {have}, not the expected {want}")
+    return want
+
+
 class Hookd:
     """The daemon. ``serve_forever()`` blocks; ``shutdown()`` from another
     thread (or the ``shutdown`` op) stops it."""
@@ -120,6 +202,8 @@ class Hookd:
         directory: Optional[str] = None,
         submit_every: int = 0,
         subject_org: Optional[str] = None,
+        min_witnesses: int = 2,
+        expect_identity: Optional[str] = None,
     ) -> None:
         if not hasattr(socket, "AF_UNIX"):
             raise OSError("witness-log-hookd needs Unix domain sockets")
@@ -127,10 +211,23 @@ class Hookd:
         self.socket_path = socket_path or default_socket_path()
         self.directory = directory
         self.submit_every = submit_every
+        self.min_witnesses = max(1, int(min_witnesses))
         # The organisation that operates this journal: its own witnesses
         # never count as independent of it (as `verify --subject-org`).
         self.subject_org = subject_org if subject_org and normalize_label(subject_org) else None
+        # Everything that can fail is checked before the journal is opened:
+        # opening resumes it, and every resume appends a key binding (a
+        # daemon retried per hook call used to add one per failed start).
+        problem = socket_path_problem(self.socket_path)
+        if problem:
+            raise OSError(problem)
+        _refuse_live_socket(self.socket_path)
+        self.expect_identity = check_expected_identity(journal, expect_identity)
         self.log = open_journal(journal)
+        got = self.log.identity_pubkey_hex()
+        if self.expect_identity and got != self.expect_identity:
+            self.log.close()
+            raise OSError(f"refusing {journal}: it is bound to identity {got}, not the expected {self.expect_identity}")
         self._lock = threading.RLock()
         self._since_submit = 0
         self.last_verdict: Optional[str] = None
@@ -192,7 +289,7 @@ class Hookd:
             r = self._submit()
             if r is None:
                 return {"ok": False, "error": self.last_verdict or "submit failed"}
-            return {"ok": True, **{k: v for k, v in r.items() if k != "dossier"}}
+            return r
         if op == "sync":
             with self._lock:
                 self.log.sync()
@@ -212,16 +309,36 @@ class Hookd:
             return False
 
     def _submit(self) -> Optional[Dict[str, Any]]:
+        """One witnessing round. The result's ``ok`` is whether at least
+        ``min_witnesses`` cosigned (through 0.7.2 the ``submit`` op said
+        ok whatever the witnesses answered, even when all of them refused);
+        ``refused`` lists the witnesses that answered 422, which means
+        this journal contradicts what they already cosigned for this
+        identity. A failed round is logged to stderr."""
         with self._lock:
             self._since_submit = 0
         try:
-            out = self.log.submit(self.directory, subject_org=self.subject_org)
-            self.last_verdict = out.get("verdict")
-            return out
+            out = self.log.submit(self.directory, min=self.min_witnesses, subject_org=self.subject_org)
         except Exception as e:  # noqa: BLE001 -- witnessing must not take the daemon down
             self.last_verdict = f"error: {type(e).__name__}: {e}"
             sys.stderr.write(f"witness-log-hookd: submit failed: {e}\n")
             return None
+        out = {k: v for k, v in out.items() if k != "dossier"}
+        self.last_verdict = out.get("verdict")
+        refused = [o.get("witness") for o in out.get("outcomes", []) if o.get("status") == 422]
+        out["ok"] = int(out.get("cosignatures") or 0) >= self.min_witnesses
+        out["min_witnesses"] = self.min_witnesses
+        out["refused"] = refused
+        if not out["ok"]:
+            why = f"{out.get('cosignatures', 0)}/{out.get('contacted', 0)} witnesses cosigned size {out.get('tree_size')}; need {self.min_witnesses}"
+            if refused:
+                why += (
+                    f"; {len(refused)} refused it (422: this journal contradicts what they already cosigned for this "
+                    "identity: it was rewritten, truncated or replaced)"
+                )
+            out["error"] = why
+            sys.stderr.write(f"witness-log-hookd: submit failed: {why}\n")
+        return out
 
     # -- socket -------------------------------------------------------------------
 
@@ -348,11 +465,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="the organisation that operates this journal; its own witnesses never count as independent operators "
         "(default: $WITNESS_LOG_SUBJECT_ORG)",
     )
+    ap.add_argument("--min-witnesses", type=int, default=2, help="cosignatures a submit needs to count as ok (default 2)")
+    ap.add_argument(
+        "--expect-identity",
+        metavar="HEX",
+        help="refuse to start unless the journal is bound to this identity public key; never create a new journal "
+        "(with a new identity) in place of a deleted one",
+    )
     a = ap.parse_args(argv)
     if a.submit_every and not a.directory:
         ap.error("--submit-every needs --directory")
     try:
-        d = Hookd(a.journal, a.socket, directory=a.directory, submit_every=a.submit_every, subject_org=a.subject_org)
+        d = Hookd(
+            a.journal,
+            a.socket,
+            directory=a.directory,
+            submit_every=a.submit_every,
+            subject_org=a.subject_org,
+            min_witnesses=a.min_witnesses,
+            expect_identity=a.expect_identity,
+        )
         d.bind()
     except (OSError, ValueError) as e:
         sys.stderr.write(f"witness-log-hookd: {e}\n")
