@@ -111,9 +111,19 @@ witness-log-hookd --journal agent.jsonl --socket /run/user/1000/wl.sock \
   0.6.0 the fallback was a socket name directly in the shared temp
   directory, which another local user could bind first). The hook sends
   nothing to a socket file another user owns, nor, on Linux, to a daemon
-  running as another user (`SO_PEERCRED`); it reports "not recorded" and
-  exits 0, or 2 with `--strict`. An explicit `--socket` should be in a
-  directory only you can write to.
+  running as another user (`SO_PEERCRED`). The hook checks the
+  `witness-log-<uid>` directory itself too, before it starts a daemon, so
+  a directory another user created first is reported at once, not after a
+  5-second wait for a daemon that cannot start. Whenever an event is not
+  recorded the hook prints `witness-log-hook: WARNING: this event was not
+  recorded in the audit trail: <why>` on stderr, every time, and exits 0,
+  or 2 with `--strict`. An explicit `--socket` should be in a directory
+  only you can write to.
+- Autostart: the daemon is started from `/` (on POSIX) with
+  `PYTHONSAFEPATH=1` and absolute paths, never from the host's working
+  directory: through 0.7.2 it inherited the project directory, and
+  `python -m` put that first on `sys.path`, so a `tempfile.py` in a
+  cloned repository ran inside the daemon.
 - Journal: `witness_log.open` rules. `WITNESS_LOG_IDENTITY_SEED_ENV` in
   the daemon's environment seals it (the hook passes nothing about keys).
 - Protocol, one JSON object per line: `{"op": "append", "leaf":

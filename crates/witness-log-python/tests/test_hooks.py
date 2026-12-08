@@ -294,6 +294,27 @@ def test_a_directory_owned_by_another_user_is_refused(tmp_path, monkeypatch):
         hookd.private_dir(str(where))
 
 
+def test_a_hijacked_fallback_directory_warns_on_every_event(tmp_path, monkeypatch, capsys):
+    """Without XDG_RUNTIME_DIR, another user who creates <tmp>/witness-log-<uid>
+    first stops all recording. Through 0.7.2 the hook waited 5 s for a
+    daemon that could not start and said only that it did not come up;
+    now every event, --strict or not, says why on stderr, at once."""
+    real = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: real + 1)  # we are uid real+1 ...
+    path = _fallback(monkeypatch, tmp_path)
+    os.mkdir(os.path.dirname(path), 0o700)  # ... and uid `real` created our directory
+    argv = ["--autostart", "--journal", str(tmp_path / "j.jsonl")]
+    for _ in range(2):
+        t0 = time.monotonic()
+        assert hook.main(argv, stdin=io.StringIO('{"tool": "x"}')) == 0
+        err = capsys.readouterr().err
+        assert time.monotonic() - t0 < 2.0
+        assert "WARNING: this event was not recorded" in err and "owned by uid" in err, err
+    assert hook.main([*argv, "--strict"], stdin=io.StringIO('{"tool": "x"}')) == 2
+    assert "owned by uid" in capsys.readouterr().err
+    assert not (tmp_path / "j.jsonl").exists()  # no daemon was started
+
+
 def test_the_hook_sends_nothing_to_a_socket_another_user_owns(tmp_path, monkeypatch):
     sock = str(tmp_path / "planted.sock")
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

@@ -58,7 +58,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ._fs import safe_cwd
-from .hookd import default_socket_path
+from .hookd import check_private_dir, default_socket_path, fallback_socket_dir
 
 PROFILE_CLAUDE = "hook.claude-code v1"
 PROFILE_GENERIC = "hook.generic v1"
@@ -306,15 +306,34 @@ def main(argv: Optional[List[str]] = None, stdin: Any = None, stdout: Any = None
         raw = src.read()
         event = json.loads(raw) if raw.strip() else {}
         leaf, payload = normalize(event, a.kind)
+        check_socket_dir(socket_path)
         if a.autostart:
             ensure_daemon(socket_path, a.journal, directory=a.directory, submit_every=a.submit_every)
         reply = request(socket_path, {"op": "append", "leaf": leaf, "payload": payload})
         if not reply.get("ok"):
             raise RuntimeError(str(reply.get("error", "daemon refused the append")))
     except (OSError, ValueError, RuntimeError) as e:
-        sys.stderr.write(f"witness-log-hook: not recorded: {e}\n")
+        # Every time, --strict or not: exit 0 keeps the agent running, and
+        # this line is then the only sign that its audit trail has a gap.
+        sys.stderr.write(f"witness-log-hook: WARNING: this event was not recorded in the audit trail: {e}\n")
         return 2 if a.strict else 0
     return 0
+
+
+def check_socket_dir(socket_path: str) -> None:
+    """Refuse the per-user fallback directory (``<tmpdir>/witness-log-<uid>``,
+    used when ``$XDG_RUNTIME_DIR`` is unset) when it exists but is not
+    this user's private directory. Another local user can create it
+    before the daemon does; every hook would then fail to connect, or the
+    daemon to start, and the reason never reached the user. The directory
+    not existing yet is fine: the daemon creates it."""
+    parent = os.path.dirname(os.path.abspath(socket_path))
+    if parent != os.path.abspath(fallback_socket_dir()) or not os.path.lexists(parent):
+        return
+    try:
+        check_private_dir(parent)
+    except OSError as e:
+        raise OSError(f"{e}. Until then no hook event is recorded (set XDG_RUNTIME_DIR, or pass --socket)") from e
 
 
 if __name__ == "__main__":

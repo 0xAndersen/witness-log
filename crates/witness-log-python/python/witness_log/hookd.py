@@ -87,6 +87,13 @@ def private_dir(path: str) -> str:
         os.mkdir(path, 0o700)
     except FileExistsError:
         pass
+    return check_private_dir(path)
+
+
+def check_private_dir(path: str) -> str:
+    """:func:`private_dir` without creating anything: raises ``OSError``
+    unless ``path`` is a directory (not a symlink) owned by this user with
+    no group or other permissions."""
     st = os.lstat(path)
     if not stat.S_ISDIR(st.st_mode):
         raise OSError(f"{path} exists and is not a directory; refusing to put the hook socket there")
