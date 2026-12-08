@@ -553,3 +553,32 @@ def test_cli_errors():
     assert r.returncode == 2 and "--journal" in r.stderr
     r = subprocess.run([sys.executable, "-m", "witness_log.hookd", "--journal", "j", "--submit-every", "2"], capture_output=True, text=True)
     assert r.returncode == 2 and "--directory" in r.stderr
+
+
+def test_install_never_pastes_an_untrusted_identity_into_the_command(tmp_path, monkeypatch):
+    """The journal is writable by the agent, and the printed command runs in
+    a shell on every tool call: a header whose identity is shell text must
+    not reach it (independent review of 0.7.3)."""
+    monkeypatch.chdir(tmp_path)
+    journal = tmp_path / "j.jsonl"
+    marker = tmp_path / "pwned"
+    journal.write_text(json.dumps({"identity_pubkey_hex": f"x; touch {marker} #"}) + "\n")
+    out = io.StringIO()
+    assert hook.main(["install", "claude-code", "--journal", str(journal)], stdout=out) == 0
+    text = out.getvalue()
+    assert "touch" not in text and "--expect-identity" not in text.split("#")[0]
+    body = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+    command = json.loads(body)["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert "--expect-identity" not in shlex.split(command)
+    # A real identity is pinned, quoted, as one argument.
+    good = "ab" * 32
+    journal.write_text(json.dumps({"identity_pubkey_hex": good.upper()}) + "\n")
+    out = io.StringIO()
+    assert hook.main(["install", "claude-code", "--journal", str(journal)], stdout=out) == 0
+    body = "\n".join(line for line in out.getvalue().splitlines() if not line.startswith("#"))
+    argv = shlex.split(json.loads(body)["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+    assert argv[argv.index("--expect-identity") + 1] == good
+    # An explicit non-hex identity is refused, not printed.
+    with pytest.raises((SystemExit, ValueError)):
+        hook.main(["install", "claude-code", "--journal", str(journal), "--expect-identity", "$(id)"], stdout=io.StringIO())
+    assert not marker.exists()

@@ -157,7 +157,10 @@ def journal_identity(journal: str) -> Optional[str]:
     try:
         head = json.loads(first)
         if head.get("identity_pubkey_hex"):
-            return str(head["identity_pubkey_hex"]).lower()
+            have = str(head["identity_pubkey_hex"]).lower()
+            if len(have) != 64 or any(c not in "0123456789abcdef" for c in have):
+                raise ValueError(f"identity_pubkey_hex is not 64 hex characters: {have[:80]!r}")
+            return have
         return _core.WitnessLog.resume(bytes.fromhex(head["identity_bytes_hex"]), 0).identity_pubkey_hex()
     except (ValueError, KeyError, TypeError, AttributeError, _core.WitnessLogError) as e:
         raise ValueError(f"{journal}: unreadable journal header ({e})") from e

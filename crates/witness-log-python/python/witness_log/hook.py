@@ -384,7 +384,16 @@ def _snippet(
         except ValueError:
             expect_identity = None
     if expect_identity:
-        cmd += f" --expect-identity {expect_identity}"
+        # The journal is writable by the agent, and this command runs in a
+        # shell on every tool call: only 64 hex characters go into it, and
+        # quoted. Anything else is refused, never pasted.
+        want = str(expect_identity).strip().lower()
+        if len(want) != 64 or any(c not in "0123456789abcdef" for c in want):
+            raise ValueError(
+                f"identity must be 64 hex characters, got {str(expect_identity)[:80]!r}: "
+                "the journal's header is not a witness-log identity"
+            )
+        cmd += f" --expect-identity {shlex.quote(want)}"
     if strict:
         cmd += " --strict"
     notes = "".join(
