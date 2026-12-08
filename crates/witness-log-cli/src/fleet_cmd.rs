@@ -29,8 +29,9 @@
 //!
 //! Not implemented in the prototype: `c2sp.org/tlog-tiles` serving (an
 //! auditor walks entries with `GET /proof/<index>`), batching or rate
-//! limits per agent, and retention. The server holds every entry and leaf
-//! hash in memory (a few hundred bytes per entry) and rebuilds them from
+//! limits per agent, and retention. The server holds every entry, its leaf
+//! hash and the hashes of the complete subtrees above them in memory (a few
+//! hundred bytes per entry), so a proof is O(log² n) hashes; it rebuilds them from
 //! `entries` at start.
 //!
 //! State layout (`<dir>`):
@@ -63,7 +64,7 @@ use witness_log_core::c2sp::{
     canonical_origin, identity_from_canonical_origin, Checkpoint, NoteSignature, SignedNote,
     VerifierKey,
 };
-use witness_log_core::merkle::{leaf_hash, MerkleTree};
+use witness_log_core::merkle::{leaf_hash, MerkleTree, SubtreeCache};
 use witness_log_network::fleet::{decode_canonical_base64, valid_fleet_origin, FleetAnchor};
 use witness_log_network::tlog_witness::{AddCheckpointOutcome, AddCheckpointRequest, KnownLog};
 use witness_log_network::{Dossier, WitnessDirectory};
@@ -316,6 +317,10 @@ struct Entries {
     /// Base64 of each entry, as stored and served.
     lines: Vec<String>,
     tree: MerkleTree,
+    /// Every complete subtree's hash, beside `tree`: an inclusion proof
+    /// (`GET /proof`, every append) is O(log² n) hashes from it, where
+    /// `tree` recomputes O(n) from its leaves, all under the server mutex.
+    proofs: SubtreeCache,
     /// Agent origin -> (the latest checkpoint appended for it, as the
     /// witness state machine holds it; that entry's index).
     agents: HashMap<String, (KnownLog, u64)>,
@@ -340,6 +345,7 @@ fn load_entries(dir: &Path) -> Result<Entries, String> {
     let mut e = Entries {
         lines: Vec::new(),
         tree: MerkleTree::new(),
+        proofs: SubtreeCache::new(),
         agents: HashMap::new(),
         complete_len: complete_len as u64,
         file_len: raw.len() as u64,
@@ -353,6 +359,7 @@ fn load_entries(dir: &Path) -> Result<Entries, String> {
         let identity =
             identity_from_canonical_origin(&cp.origin).ok_or_else(|| bad("not an agent origin"))?;
         let index = e.tree.append(leaf_hash(&bytes));
+        e.proofs.append(leaf_hash(&bytes));
         let newer = e
             .agents
             .get(&cp.origin)
@@ -445,7 +452,7 @@ fn anchor_json(
         }
     };
     let proof = e
-        .tree
+        .proofs
         .inclusion_proof(index, size)
         .ok_or("entry outside the tree")?;
     let parsed = SignedNote::parse(&note).map_err(|e| e.to_string())?;
@@ -513,6 +520,7 @@ impl FleetServer {
         self.entries.complete_len = self.entries.file_len;
         self.entries.lines.push(line.trim_end().to_string());
         self.appended += 1;
+        self.entries.proofs.append(leaf_hash(entry));
         Ok(self.entries.tree.append(leaf_hash(entry)))
     }
 }
@@ -677,6 +685,9 @@ fn cmd_serve(args: &[String]) -> ExitCode {
             let mut last = 0u64;
             loop {
                 std::thread::sleep(every);
+                // A copy of the leaf hashes (32 bytes an entry, no hashing)
+                // is all this takes under the mutex; the round's proofs are
+                // computed from the copy, outside it.
                 let tree = s
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

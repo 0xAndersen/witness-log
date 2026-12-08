@@ -312,6 +312,122 @@ fn verify_path(leaf: &Hash, index: u64, size: u64, proof: &[Hash]) -> Option<Has
     }
 }
 
+/// The hash of every complete subtree of an append-only RFC 6962 tree,
+/// kept as leaves are appended, so that an inclusion proof or the root of
+/// an earlier size costs O(log² n) hashes instead of the O(n) that
+/// [`MerkleTree`] spends recomputing subtrees from its leaves. About twice
+/// the memory of the leaf list (`n + n/2 + n/4 + ...` hashes).
+///
+/// For a server that answers many proofs over a large log (the fleet log,
+/// which did O(n) hashing under its one mutex for every `GET /proof` and
+/// every append); [`MerkleTree`] remains the type everything else uses.
+/// Its proofs and roots are the same bytes [`MerkleTree`] computes.
+#[derive(Debug, Default, Clone)]
+pub struct SubtreeCache {
+    /// `levels[k][j]` is the hash of leaves `j·2^k .. (j+1)·2^k`, for every
+    /// such subtree that is complete; `levels[0]` holds the leaf hashes.
+    levels: Vec<Vec<Hash>>,
+}
+
+impl SubtreeCache {
+    pub fn new() -> Self {
+        Self { levels: Vec::new() }
+    }
+
+    pub fn size(&self) -> u64 {
+        self.levels.first().map_or(0, |l| l.len() as u64)
+    }
+
+    /// Append a leaf hash, and the hash of every subtree it completes.
+    /// O(1) amortized.
+    pub fn append(&mut self, hash: Hash) {
+        let mut carry = hash;
+        let mut k = 0;
+        loop {
+            if self.levels.len() <= k {
+                self.levels.push(Vec::new());
+            }
+            let Some(level) = self.levels.get_mut(k) else {
+                break;
+            };
+            level.push(carry);
+            let n = level.len();
+            if n % 2 == 1 {
+                break;
+            }
+            // A pair completed: its parent is the next level's newest node.
+            match (level.get(n - 2), level.get(n - 1)) {
+                (Some(left), Some(right)) => carry = node_hash(left, right),
+                _ => break,
+            }
+            k += 1;
+        }
+    }
+
+    /// The hash of leaves `start .. start + len`, a subtree of the RFC 6962
+    /// split: a complete one is looked up (its `start` is then a multiple of
+    /// `len`), any other is split at the largest power of two below `len`.
+    fn subtree(&self, start: usize, len: usize) -> Option<Hash> {
+        match len {
+            0 => Some(Sha256::new().finalize().into()),
+            _ if len.is_power_of_two() && start % len == 0 => self
+                .levels
+                .get(len.trailing_zeros() as usize)?
+                .get(start / len)
+                .copied(),
+            _ => {
+                let k = largest_power_of_two_lt(len);
+                Some(node_hash(
+                    &self.subtree(start, k)?,
+                    &self.subtree(start + k, len - k)?,
+                ))
+            }
+        }
+    }
+
+    /// The root of the first `tree_size` leaves, as
+    /// [`MerkleTree::root_at`] computes it.
+    pub fn root_at(&self, tree_size: u64) -> Option<Hash> {
+        if tree_size > self.size() {
+            return None;
+        }
+        self.subtree(0, usize::try_from(tree_size).ok()?)
+    }
+
+    /// The inclusion proof of leaf `leaf_index` in the first `tree_size`
+    /// leaves, as [`MerkleTree::inclusion_proof`] computes it.
+    pub fn inclusion_proof(&self, leaf_index: u64, tree_size: u64) -> Option<Vec<Hash>> {
+        if tree_size > self.size() || leaf_index >= tree_size {
+            return None;
+        }
+        let mut proof = Vec::new();
+        self.path(
+            0,
+            usize::try_from(tree_size).ok()?,
+            usize::try_from(leaf_index).ok()?,
+            &mut proof,
+        )?;
+        Some(proof)
+    }
+
+    /// `MerkleTree::path` over `start .. start + len`: the deepest sibling
+    /// first.
+    fn path(&self, start: usize, len: usize, index: usize, out: &mut Vec<Hash>) -> Option<()> {
+        if len <= 1 {
+            return Some(());
+        }
+        let k = largest_power_of_two_lt(len);
+        if index < k {
+            self.path(start, k, index, out)?;
+            out.push(self.subtree(start + k, len - k)?);
+        } else {
+            self.path(start + k, len - k, index - k, out)?;
+            out.push(self.subtree(start, k)?);
+        }
+        Some(())
+    }
+}
+
 fn largest_power_of_two_lt(n: usize) -> usize {
     debug_assert!(n > 1);
     // Sizes here are backed by a real slice, so overflow is unreachable
@@ -420,6 +536,52 @@ pub fn verify_consistency(
     }
     // Step 7.
     snode == 0 && fr == *first_root && sr == *second_root
+}
+
+#[cfg(test)]
+mod subtree_cache_tests {
+    use super::*;
+
+    /// The cache answers exactly what `MerkleTree` computes from leaves:
+    /// every earlier root and every inclusion proof, at every size up to
+    /// 70 (every shape of the right spine through six levels).
+    #[test]
+    fn same_roots_and_proofs_as_the_tree() {
+        let mut tree = MerkleTree::new();
+        let mut cache = SubtreeCache::new();
+        assert_eq!(cache.root_at(0), Some(tree.root()));
+        for n in 1..=70u64 {
+            let h = leaf_hash(&n.to_be_bytes());
+            tree.append(h);
+            cache.append(h);
+            assert_eq!(cache.size(), n);
+            for size in 0..=n {
+                assert_eq!(
+                    cache.root_at(size),
+                    tree.root_at(size),
+                    "root at {size} of {n}"
+                );
+            }
+            // Proofs against the current size and two earlier ones (what a
+            // cosigned, older checkpoint asks for).
+            for size in [n, n - 1, n / 2] {
+                let root = tree.root_at(size).unwrap();
+                for i in 0..size {
+                    let p = cache.inclusion_proof(i, size);
+                    assert_eq!(p, tree.inclusion_proof(i, size), "leaf {i} of {size}");
+                    assert!(verify_inclusion(&h_at(i), i, size, &p.unwrap(), &root));
+                }
+            }
+            assert_eq!(cache.root_at(n), Some(tree.root()));
+            assert_eq!(cache.root_at(n + 1), None);
+            assert_eq!(cache.inclusion_proof(n, n), None);
+            assert_eq!(cache.inclusion_proof(0, n + 1), None);
+        }
+
+        fn h_at(i: u64) -> Hash {
+            leaf_hash(&(i + 1).to_be_bytes())
+        }
+    }
 }
 
 #[cfg(test)]
