@@ -971,6 +971,47 @@ pub(crate) fn read_input(path: &str) -> std::io::Result<String> {
     Ok(out)
 }
 
+/// [`read_input`] for a file a long-running server reads again while it
+/// serves (`journal serve`'s `--directory`): a regular file only, opened
+/// without blocking, at most `max` bytes. A FIFO would block the reader,
+/// and with it every request waiting for the same lock and the SIGTERM
+/// handler; a device such as /dev/zero never ends.
+pub(crate) fn read_regular_file(path: &str, max: u64) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        // Opening a FIFO for reading waits for a writer; O_NONBLOCK makes
+        // the open return at once, and changes nothing for a regular file.
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    if !fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let f = opts.open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut out = String::new();
+    f.take(max.saturating_add(1)).read_to_string(&mut out)?;
+    if out.len() as u64 > max {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("larger than {} MiB", max >> 20),
+        ));
+    }
+    Ok(out)
+}
+
 pub(crate) fn is_hex32(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }

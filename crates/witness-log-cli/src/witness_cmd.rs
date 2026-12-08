@@ -40,7 +40,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use witness_log_core::c2sp::{
     canonical_origin, Checkpoint, Cosignature, NoteSignature, VerifierKey,
 };
@@ -1138,7 +1138,9 @@ pub(crate) struct SubmitReport {
 
 /// Submit `log`'s head to `contact` (a subset of `directory`, or all of
 /// it), persist client state to `state_path`, and return the dossier.
-/// Shared by `witness submit` and `journal serve`'s POST /submit.
+/// Shared by `witness submit` and the fleet; `journal serve`'s POST
+/// /submit runs the two halves itself ([`plan_submission`] under its
+/// mutex, [`run_submission`] without it).
 ///
 /// `Err` is a problem with the inputs or a refusal to proceed (the
 /// journal contradicts a head witnesses already cosigned); a witness that
@@ -1149,7 +1151,40 @@ pub(crate) fn submit_log(
     contact: &[WitnessEntry],
     state_path: &str,
 ) -> Result<SubmitReport, String> {
-    let mut state: ClientState = fs::read_to_string(state_path)
+    let plan = plan_submission(log, state_path)?;
+    Ok(run_submission(plan, directory, contact, state_path))
+}
+
+/// Everything a submission takes from the log, so the network round can
+/// run without it (and without whatever lock guards it).
+pub(crate) struct SubmitPlan {
+    state: ClientState,
+    origin: String,
+    checkpoint: Checkpoint,
+    note: witness_log_core::c2sp::SignedNote,
+    native: witness_log_core::sth::SignedTreeHead,
+    /// The dossier of this head, without receipts yet. Its leaves are a
+    /// copy of the log's, so the tree for consistency proofs is rebuilt
+    /// from them in [`run_submission`], outside the caller's lock.
+    dossier: Dossier,
+}
+
+impl SubmitPlan {
+    /// The identity whose head this is, hex.
+    pub(crate) fn identity(&self) -> &str {
+        &self.dossier.identity_pubkey
+    }
+}
+
+/// The part of a submission that needs the log: the checkpoint, its
+/// signed note, the leaf hashes for consistency proofs, the dossier, and
+/// the refusal to submit a history that contradicts what witnesses already
+/// cosigned (read from `state_path`). No network.
+pub(crate) fn plan_submission(
+    log: &witness_log_core::log::WitnessLog,
+    state_path: &str,
+) -> Result<SubmitPlan, String> {
+    let state: ClientState = fs::read_to_string(state_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -1197,12 +1232,42 @@ pub(crate) fn submit_log(
         .sign(&key)
         .map_err(|e| format!("could not sign checkpoint: {e}"))?;
     let native = log.checkpoint(&key);
+    let dossier = Dossier::from_log(log, native.clone());
+    Ok(SubmitPlan {
+        state,
+        origin,
+        checkpoint,
+        note,
+        native,
+        dossier,
+    })
+}
+
+/// The network round of a submission: ask every witness in `contact` in
+/// parallel, save what they cosigned to `state_path`, and return the
+/// dossier with their receipts. Each witness gets at most
+/// [`SUBMIT_BUDGET`], retries included.
+pub(crate) fn run_submission(
+    plan: SubmitPlan,
+    directory: &WitnessDirectory,
+    contact: &[WitnessEntry],
+    state_path: &str,
+) -> SubmitReport {
+    let SubmitPlan {
+        mut state,
+        origin,
+        checkpoint,
+        note,
+        native,
+        dossier,
+    } = plan;
     // Each worker needs consistency proofs for whatever `old` size its
     // witness reports. The leaf hashes are enough for that, and a
-    // MerkleTree is Sync, so rebuild one and share it rather than locking
-    // the log (which `journal serve` holds under its own mutex).
+    // MerkleTree is Sync, so build one from the planned copy of the leaves
+    // and share it rather than touching the log (which `journal serve`
+    // holds under its own mutex).
     let mut tree = witness_log_core::merkle::MerkleTree::new();
-    for l in log.leaves() {
+    for l in &dossier.leaves {
         tree.append(witness_log_core::merkle::leaf_hash(&l.canonical_bytes()));
     }
     let tree = Arc::new(tree);
@@ -1260,15 +1325,15 @@ pub(crate) fn submit_log(
     }
 
     let cosigned = receipts.len();
-    let mut dossier = Dossier::from_log(log, native).with_receipts(receipts);
+    let mut dossier = dossier.with_receipts(receipts);
     dossier.witness_directory = directory.clone();
-    Ok(SubmitReport {
+    SubmitReport {
         dossier,
         cosigned,
         refused_422,
         lines,
         origin,
-    })
+    }
 }
 
 fn cmd_submit(args: &[String]) -> ExitCode {
@@ -1494,6 +1559,12 @@ pub(crate) fn cosign_one(
         .into())
 }
 
+/// The longest one witness exchange may take: every attempt, and every
+/// `Retry-After` wait between them. Five attempts with a minute's wait each
+/// and 10 s requests could otherwise take over five minutes, and `journal
+/// serve` answers its client only after the slowest witness.
+pub(crate) const SUBMIT_BUDGET: Duration = Duration::from_secs(120);
+
 /// The `c2sp.org/tlog-witness` exchange: POST an add-checkpoint body for
 /// `note` (a checkpoint of `tree` at `size`) to `path`, starting from
 /// `known` as the old size and following the server's 409 corrections and
@@ -1512,8 +1583,46 @@ pub(crate) fn post_add_checkpoint(
     held: &str,
     history: &str,
 ) -> Result<String, SubmitError> {
+    post_add_checkpoint_within(
+        SUBMIT_BUDGET,
+        url,
+        path,
+        tree,
+        note,
+        size,
+        known,
+        held,
+        history,
+    )
+}
+
+/// [`post_add_checkpoint`] with the time budget as a parameter (tests).
+#[allow(clippy::too_many_arguments)]
+fn post_add_checkpoint_within(
+    budget: Duration,
+    url: &http::Url,
+    path: &str,
+    tree: &witness_log_core::merkle::MerkleTree,
+    note: &witness_log_core::c2sp::SignedNote,
+    size: u64,
+    known: u64,
+    held: &str,
+    history: &str,
+) -> Result<String, SubmitError> {
     let mut old = if known > size { 0 } else { known };
+    let deadline = Instant::now() + budget;
+    let out_of_time = || -> SubmitError {
+        format!(
+            "no cosignature within {} s (retries and Retry-After waits included)",
+            budget.as_secs()
+        )
+        .into()
+    };
     for _ in 0..5 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(out_of_time());
+        }
         let proof = if old == 0 || old == size {
             vec![]
         } else {
@@ -1527,8 +1636,13 @@ pub(crate) fn post_add_checkpoint(
         }
         .to_http_body()
         .map_err(|e| e.to_string())?;
-        let (status, resp, retry_after) =
-            http::request(url, "POST", path, body.as_bytes(), Duration::from_secs(10))?;
+        let (status, resp, retry_after) = http::request(
+            url,
+            "POST",
+            path,
+            body.as_bytes(),
+            Duration::from_secs(10).min(left),
+        )?;
         let text = String::from_utf8_lossy(&resp).to_string();
         match status {
             200 => return Ok(text),
@@ -1551,7 +1665,11 @@ pub(crate) fn post_add_checkpoint(
             // 1,000-agent swarm: fleets of agents behind one address hit
             // the per-address enrollment limit together.
             429 | 503 if retry_after.is_some_and(|s| s <= 60) => {
-                std::thread::sleep(Duration::from_secs(retry_after.unwrap_or(1)));
+                let wait = Duration::from_secs(retry_after.unwrap_or(1));
+                if wait >= deadline.saturating_duration_since(Instant::now()) {
+                    return Err(out_of_time());
+                }
+                std::thread::sleep(wait);
             }
             422 => return Err(SubmitError::Refused(untrusted_text(&text))),
             other => return Err(status_error(other, path, &text).into()),
@@ -1664,6 +1782,67 @@ mod status_error_tests {
         assert!(e.contains("\\u{1b}[2K") && e.contains("\\u{202e}"), "{e}");
         let long = untrusted_text(&"x".repeat(100_000));
         assert!(long.len() < 1_000, "{}", long.len());
+    }
+}
+
+#[cfg(test)]
+mod retry_budget_tests {
+    use super::*;
+    use std::io::Read;
+
+    /// A witness answering every request with 429 and `Retry-After: 30`:
+    /// the submission gives up when the next wait would pass its budget,
+    /// instead of sleeping (up to five times a minute) and holding its
+    /// caller.
+    #[test]
+    fn retry_after_waits_stop_at_the_budget() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = http::parse_url(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let served = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = served.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { continue };
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 8192];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Length: 0\r\n\r\n",
+                );
+            }
+        });
+        let key = SigningKey::from_bytes(&[3; 32]);
+        let mut tree = witness_log_core::merkle::MerkleTree::new();
+        tree.append(witness_log_core::merkle::leaf_hash(b"x"));
+        let note = Checkpoint {
+            origin: canonical_origin(&key.verifying_key()),
+            tree_size: 1,
+            root_hash: tree.root(),
+            extensions: vec![],
+        }
+        .sign(&key)
+        .unwrap();
+        let start = Instant::now();
+        let e = post_add_checkpoint_within(
+            Duration::from_secs(5),
+            &url,
+            "/add-checkpoint",
+            &tree,
+            &note,
+            1,
+            0,
+            "witness already cosigned",
+            "journal",
+        )
+        .unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(e.to_string().contains("no cosignature within 5 s"), "{e}");
+        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(SUBMIT_BUDGET, Duration::from_secs(120));
     }
 }
 

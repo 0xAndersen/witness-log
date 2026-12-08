@@ -429,3 +429,167 @@ fn requests_a_browser_could_send_are_refused() {
     drop(front);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A trusted directory naming one witness at `url`.
+fn one_witness_directory(root: &Path, name: &str, url: &str) -> PathBuf {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+    let path = root.join(name);
+    std::fs::write(
+        &path,
+        serde_json::json!({"witnesses": [{
+            "name": "slow.test/w",
+            "operator_org": "Slow Org",
+            "url": url,
+            "pubkey": hex::encode(key.verifying_key().to_bytes()),
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    path
+}
+
+/// Finding 4 of the 0.7.2 audit: `/submit` held the journal's mutex for
+/// its whole network round (five attempts, Retry-After waits, 10 s
+/// requests), so one slow witness stalled `/append`, `/info` and every
+/// other endpoint for minutes. Here the witness holds the request open
+/// until the test lets it go, and the other endpoints answer meanwhile.
+#[test]
+fn a_slow_witness_does_not_stall_the_other_endpoints() {
+    use std::sync::mpsc;
+    let root = tmpdir("slow");
+    let journal = root.join("a.jsonl");
+    assert!(wl(&root, &["log", "init", journal.to_str().unwrap()])
+        .status
+        .success());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (arrived, has_arrived) = mpsc::channel::<()>();
+    let (release, released) = mpsc::channel::<()>();
+    let witness = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 8192];
+        let _ = s.read(&mut buf);
+        arrived.send(()).unwrap();
+        let _ = released.recv_timeout(Duration::from_secs(60));
+        let _ = s.write_all(
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    });
+    let dir = one_witness_directory(&root, "slow.json", &url);
+    let f = Front::start(&root, &journal, &["--directory", dir.to_str().unwrap()]);
+    let (st, _) = f.call("POST", "/append", r#"{"kind":"intent","payload":"x"}"#);
+    assert_eq!(st, 200);
+
+    let addr = f.addr.clone();
+    let submit = std::thread::spawn(move || {
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(90))).unwrap();
+        write!(
+            s,
+            "POST /submit HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    });
+    has_arrived
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the submit never reached the witness");
+    // The submit is now waiting on the witness.
+    let start = std::time::Instant::now();
+    let (st, info) = f.call("GET", "/info", "");
+    assert_eq!(st, 200, "{info}");
+    let (st, _) = f.call("POST", "/append", r#"{"kind":"intent","payload":"y"}"#);
+    assert_eq!(st, 200);
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "other endpoints waited {:?} for the witness",
+        start.elapsed()
+    );
+    release.send(()).unwrap();
+    let out = submit.join().unwrap();
+    assert!(out.starts_with("HTTP/1.1 503"), "{out}");
+    witness.join().unwrap();
+    drop(f);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Finding 5 of the 0.7.2 audit: `directory_path` named any file. A
+/// readable file was parsed and quoted back in the error (a secret's
+/// first characters included), and a FIFO wedged every endpoint. Now only
+/// a directory the operator listed with `--directory` is read; anything
+/// else is refused without being opened.
+#[test]
+fn submit_reads_only_directories_the_operator_listed() {
+    let root = tmpdir("dirpath");
+    let journal = root.join("a.jsonl");
+    assert!(wl(&root, &["log", "init", journal.to_str().unwrap()])
+        .status
+        .success());
+    // A port nothing listens on: the witness round fails at once.
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", l.local_addr().unwrap())
+    };
+    let listed = one_witness_directory(&root, "listed.json", &closed);
+    let other = one_witness_directory(&root, "other.json", &closed);
+    let secret = root.join("secret.txt");
+    std::fs::write(&secret, "\"SECRET-TOKEN-abc123\"").unwrap();
+    let f = Front::start(&root, &journal, &["--directory", listed.to_str().unwrap()]);
+    let (st, _) = f.call("POST", "/append", r#"{"kind":"intent","payload":"x"}"#);
+    assert_eq!(st, 200);
+
+    let body = |p: &Path| serde_json::json!({ "directory_path": p }).to_string();
+    for p in [&secret, &other, &root.join("missing.json")] {
+        let (st, v) = f.call("POST", "/submit", &body(p));
+        assert_eq!(st, 400, "{v}");
+        let e = v["error"].as_str().unwrap();
+        assert!(e.contains("--directory"), "{e}");
+        assert!(!e.contains("SECRET-TOKEN"), "{e}");
+    }
+    #[cfg(unix)]
+    {
+        let fifo = root.join("fifo");
+        assert!(Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let (st, _) = f.call("POST", "/submit", &body(&fifo));
+        assert_eq!(st, 400);
+        let (st, _) = f.call("GET", "/health", "");
+        assert_eq!(st, 200, "nothing is wedged");
+    }
+    // The listed one, named or by default, is read (its witness is not
+    // there, so the round ends below --min: 503, not 400).
+    let (st, v) = f.call("POST", "/submit", &body(&listed));
+    assert_eq!(st, 503, "{v}");
+    let (st, v) = f.call("POST", "/submit", "");
+    assert_eq!(st, 503, "{v}");
+    drop(f);
+
+    // A --directory that is not a regular file is refused at start.
+    #[cfg(unix)]
+    {
+        let out = wl(
+            &root,
+            &[
+                "journal",
+                "serve",
+                journal.to_str().unwrap(),
+                "--listen",
+                "127.0.0.1:0",
+                "--directory",
+                "/dev/zero",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("not a regular file"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

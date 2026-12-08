@@ -472,7 +472,7 @@ agent, retention.
 ## journal serve
 
 ```
-witness-log journal serve <journal> [--listen 127.0.0.1:7390] [--directory trusted.json]
+witness-log journal serve <journal> [--listen 127.0.0.1:7390] [--directory trusted.json]...
                           [--state <file>] [--allow-remote] [--identity-seed-env NAME | --identity-seed-file F]
 ```
 
@@ -488,14 +488,21 @@ rebinding) would reach it, and local programs send neither. Bodies up to 64 KiB.
 |---|---|---|---|
 | POST | `/append` | `{"kind":"intent"\|"result"\|"memory","payload":<string or JSON value>,"outcome":"ok"\|"error"?}` | `index`, `leaf_type`, `payload_hash`, `committed_payload`, `tree_size`, `root` |
 | POST | `/forget` | `{"index":N}` | `forgotten`, `tombstone_index`, `tree_size`, `root`; 404 out of range, 409 nothing to erase |
-| POST | `/submit` | `{"directory_path":"..."?,"want":N?,"min":N?}` | `ok`, `cosigned`, `contacted`, `refused_422`, `min`, `verdict`, `witnesses`; 200 ok, 422 a witness refused, 503 below min |
+| POST | `/submit` | `{"want":N?,"min":N?,"directory_path":"..."?}` | `ok`, `cosigned`, `contacted`, `refused_422`, `min`, `verdict`, `witnesses`; 200 ok, 422 a witness refused, 503 below min |
 | GET | `/dossier` | | the witnessed dossier while the head is unchanged since the last successful submit, else the current unwitnessed one |
 | GET | `/info` | | `identity`, `origin`, `tree_size`, `root`, `directory`, `witnessed_size`, `witnessed_cosignatures` |
 | GET | `/health` | | `ok` |
 
 A string `payload` is committed as its UTF-8 bytes; any other JSON value
-as compact JSON. `directory_path` defaults to `--directory` and may only
-be set by a loopback client. `want` contacts a diversity-aware subset
+as compact JSON. `/submit` reads only the directories given with
+`--directory` (repeatable; the first is the default, and is checked at
+start to be a regular file that parses): `directory_path`, if sent, must
+be one of those strings, and anything else is a 400 that opens nothing.
+(Through 0.7.2 a client could name any path; a readable file was quoted
+back in the error and a FIFO stopped every endpoint.) The witnesses are
+asked without holding the journal, so `/append`, `/info` and the rest
+answer while a submit waits, and each witness gets at most 120 s,
+retries included. `want` contacts a diversity-aware subset
 (`select_diverse_witnesses`) instead of the whole directory; `min`
 defaults to `max(2, contacted/2 + 1)`. Errors are `{"error":"..."}` with
 400 for bad input.
