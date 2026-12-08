@@ -46,8 +46,9 @@
 use crate::http::{self, Request, Response};
 use crate::witness_cmd::{
     acquire_lock_at, atomic_write, atomic_write_shared, cosign_one, default_min,
-    post_add_checkpoint, record_evidence, submit_log, Lock, SubmitError,
+    post_add_checkpoint, submit_log, untrusted_text, Lock, SubmitError,
 };
+use crate::witness_limits::{EvidenceLimits, EvidenceStore, Reserve};
 use base64ct::{Base64, Encoding};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
@@ -474,6 +475,8 @@ struct FleetServer {
     entries: Entries,
     file: fs::File,
     max_origins: usize,
+    /// `evidence/`, with the witness's default caps and disk reserve.
+    evidence: EvidenceStore,
     appended: u64,
     refused_forks: u64,
     started: u64,
@@ -650,6 +653,7 @@ fn cmd_serve(args: &[String]) -> ExitCode {
         entries,
         file,
         max_origins,
+        evidence: EvidenceStore::open(&dir, EvidenceLimits::default(), Reserve::default()),
         appended: 0,
         refused_forks: 0,
         started: now_s(),
@@ -709,7 +713,7 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     }
     let port = bound.port();
     let handler = Arc::new(move |req: &Request| route(&server, req, allow_remote, port));
-    http::serve(listener, 256, 16, handler);
+    http::serve(listener, 256, 16, http::ProxyTrust::default(), handler);
     ExitCode::SUCCESS
 }
 
@@ -884,7 +888,8 @@ fn add_entry(server: &Arc<Mutex<FleetServer>>, req: &Request) -> Response {
             let proven = equivocation.is_some();
             if let Some(proof) = equivocation {
                 s.refused_forks += 1;
-                record_evidence(&s.dir, &proof);
+                s.evidence
+                    .record(&proof, Some(http::enroll_key(req.client)));
             }
             Response::text(
                 422,
@@ -1217,10 +1222,12 @@ fn anchor_in_fleet(
             Duration::from_secs(10),
         )?;
         if status != 200 {
+            // The fleet log is a remote party: its body goes out bounded and
+            // on one line, so it cannot print lines of its own.
             return Err(format!(
                 "fleet log GET /proof/{}: HTTP {status}: {}",
                 r.entry_index,
-                String::from_utf8_lossy(&resp).trim()
+                untrusted_text(&String::from_utf8_lossy(&resp))
             )
             .into());
         }
@@ -1398,6 +1405,7 @@ mod tests {
             entries,
             file,
             max_origins,
+            evidence: EvidenceStore::open(dir, EvidenceLimits::default(), Reserve::default()),
             appended: 0,
             refused_forks: 0,
             started: 0,
@@ -1442,6 +1450,8 @@ mod tests {
                 path: "/add-entry".into(),
                 body,
                 peer: "127.0.0.1:9".parse().unwrap(),
+                client: "127.0.0.1".parse().unwrap(),
+                client_headers: Default::default(),
                 host: None,
                 origin: None,
             },

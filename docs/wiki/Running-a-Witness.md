@@ -28,7 +28,7 @@ Agent-executable version: [`deploy/witness/AGENT_OPERATOR.md`](https://github.co
 witness-log witness init ./w1 --name witness.example/w1 --org "Example Org" \
     --url https://witness.example --compute hetzner      # prints the directory entry + vkey: publish both
 witness-log witness serve ./w1 --listen 127.0.0.1:7380 --open-enrollment
-# put Caddy/nginx in front for TLS; raise --max-conns-per-ip 256 --enroll-rate 6000 behind a proxy
+# put Caddy/nginx in front for TLS, and name it: --trusted-proxy 127.0.0.1/32 (see below)
 witness-log witness info https://witness.example         # GET /: vkey, directory_entry, counters
 witness-log witness verify-evidence ./w1/evidence/<f>.json   # check a recorded equivocation
 ```
@@ -42,9 +42,41 @@ exchange is needed.
 
 - Persists the new head (fsync, atomic rename) **before** the cosignature leaves the process.
 - Refuses forks with 422 and records provable equivocation (two log-signed roots for one size) under `evidence/`, one file per log.
-- Lock file against two processes on one state directory; refuses to start on a missing `logs/` or a swapped key.
-- Bounded: 8 KiB head, 64 KiB body, ≤63 proof lines, 1 KiB checkpoint, 10 s per request, 256 connections, 16 per address, 600 enrollments/address/minute, 100,000 logs, 64 MiB evidence. All flags.
+- Lock file, held with an OS lock, against two processes on one state directory (also two containers, both PID 1); refuses to start on a missing `logs/` or a swapped key.
+- Bounded, fixed: 8 KiB head, 64 KiB body, ≤63 proof lines, 1 KiB checkpoint, 10 s per request.
+- Bounded, by flags (defaults): `--max-conns 256`; per client `--max-conns-per-ip 16` (IPv6: per /64), `--enroll-rate 600` new logs and `--evidence-rate 60` kept proofs a minute (IPv6: per /48); `--max-logs 100000`; `evidence/` at most `--max-evidence-mib 64` and `--max-evidence-files 10000`.
+- Disk reserve: below `--min-free-mib 64` or `--min-free-inodes 4096` free on the state disk, new logs get 503 and new evidence is not kept, while logs already enrolled keep advancing. `GET /health` is `503 degraded: <reason>` then, and after a failed state write until one succeeds; `GET /` stays 200 while the process serves (use it for a liveness check that should not restart a full witness).
 - Clean SIGTERM; automatic stale-lock recovery after SIGKILL.
+
+## Behind a reverse proxy
+
+Every client then arrives from the proxy's address. Name the range the
+proxy connects from, and per-client limits apply to each client again:
+
+```sh
+witness-log witness serve ./w1 --listen 127.0.0.1:7380 --open-enrollment \
+    --trusted-proxy 127.0.0.1/32                      # Caddy/nginx on the same host
+#   --trusted-proxy 172.16.0.0/12                     # a proxy container on a Docker network
+#   --trusted-proxy <range> --client-ip-header fly-client-ip   # Fly.io
+```
+
+`--trusted-proxy <CIDR>` may be repeated. Only for a connection from a
+peer inside one of those ranges is the client taken from a header: by
+default the rightmost `X-Forwarded-For` address that is not itself inside
+a trusted range (each proxy appends the address it was reached from, so
+anything left of that was written by the client); with
+`--client-ip-header fly-client-ip`, the single `Fly-Client-IP` header
+Fly.io's proxy sets. A header that is missing or does not parse leaves
+the proxy's own address, so junk cannot choose a client address. Headers
+from any other peer are ignored. Trust only ranges that nothing but your
+proxy can connect from, and pick the header your proxy overwrites.
+Without `--trusted-proxy`, all clients share the proxy's address, and the
+only way to let them in is to raise `--max-conns-per-ip` and
+`--enroll-rate`, which lets one client take every slot.
+
+On a small disk, set `--max-logs` below what its inodes hold: a 1 GB
+ext4 volume has 65,536 inodes, one per log record and one per evidence
+file, so `--max-logs 50000` leaves room for `evidence/` and the reserve.
 
 ## Deployment kit (`deploy/witness/`)
 

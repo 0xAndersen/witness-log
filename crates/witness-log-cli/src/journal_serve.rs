@@ -163,7 +163,7 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     #[cfg(unix)]
     stop_cleanly_on_signal(state.clone());
     let handler = Arc::new(move |req: &Request| route(&state, req));
-    http::serve(listener, 64, 16, handler);
+    http::serve(listener, 64, 16, http::ProxyTrust::default(), handler);
     ExitCode::SUCCESS
 }
 

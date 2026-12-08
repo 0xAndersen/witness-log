@@ -199,15 +199,34 @@ guarantees, and what it doesn't:
   origins (`witness-log/<identity key>`) are enrolled, and only when the
   checkpoint verifies under the key the origin names.
 - **Bounded resource use.** Request head 8 KiB, body 64 KiB, at most 63
-  proof lines, 10 s to deliver a request, at most 256 concurrent
-  connections and 16 per client address, 600 new enrollments per address
-  (an IPv6 client is keyed by its /64) per minute, 100,000 logs total,
-  64 MiB of evidence. With open enrollment, an attacker with many
-  addresses and free key pairs can still fill `--max-logs`; new logs then
-  get 503 (never a wrong cosignature). Witnesses that expect that should
-  enroll explicitly (`witness add-log`) instead. Chunked
-  request bodies are refused (request-smuggling surface). Excess load gets
-  503/429 with `Retry-After`. All limits are flags.
+  proof lines, 10 s to deliver a request: fixed. Flags, with their
+  defaults: at most 256 concurrent connections (`--max-conns`) and 16 per
+  client (`--max-conns-per-ip`; an IPv6 client is its /64); 600 new logs
+  (`--enroll-rate`) and 60 kept equivocation proofs (`--evidence-rate`) per
+  client per minute (an IPv6 client is its /48 for these); 100,000 logs
+  (`--max-logs`); `evidence/` at most 64 MiB (`--max-evidence-mib`) and
+  10,000 files (`--max-evidence-files`). Below 64 MiB or 4,096 inodes free
+  on the state disk (`--min-free-mib`, `--min-free-inodes`; read with
+  `statvfs`, so on Unix only) new logs get 503 and new evidence is not
+  kept, so the logs already enrolled can always be advanced: each record
+  rewrite needs one inode for a moment. Every record and evidence file is
+  a file, and on a small platform disk (1 GB, 65,536 inodes) inodes run
+  out before `--max-logs`; through 0.7.2 nothing stopped that, and once
+  they ran out every log, established honest ones included, got 500.
+  `GET /health` answers 503 with the reason while the disk is below the
+  reserve and after a failed state write until one succeeds. A fork whose
+  proof is not kept (a cap, the rate, the reserve) is refused with 422 all
+  the same. With open enrollment, an attacker with many addresses and free
+  key pairs can still fill `--max-logs` or the reserve; new logs then get
+  503 (never a wrong cosignature). Witnesses that expect that should enroll
+  explicitly (`witness add-log`) instead. Behind a reverse proxy every
+  client arrives from the proxy's address: `--trusted-proxy <CIDR>` makes
+  the per-client limits apply to the client the proxy names
+  (`X-Forwarded-For`, or `Fly-Client-IP`), read only from peers in those
+  ranges. Without it, the deployments raised the per-client limits to the
+  global ones, and one client could take every connection and the whole
+  enrollment budget. Chunked request bodies are refused (request-smuggling
+  surface). Excess load gets 503/429 with `Retry-After`.
 
 What it does **not** defend against: a compromised witness host (the key
 is a plaintext file, mode 0600 — use full-disk encryption, or front the

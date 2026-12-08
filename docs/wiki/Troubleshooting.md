@@ -240,8 +240,10 @@ per operator only.
 **`429` / `503` with `Retry-After`.**
 Rate limited (default 16 connections and 600 enrollments per minute per
 address; stricter if many clients share a NAT or proxy). Clients honour
-`Retry-After` up to 60 s. Operators behind a reverse proxy should raise
-`--max-conns-per-ip` and `--enroll-rate`.
+`Retry-After` up to 60 s. Operators behind a reverse proxy should name it
+with `--trusted-proxy <CIDR>`, so each client behind it has its own
+limits. A `503` saying the witness is low on disk space is the disk
+reserve: logs it already holds are still served.
 
 **`404 unknown log`.**
 The witness does not have open enrollment and your origin is not added.
@@ -309,8 +311,19 @@ the key (`init` a new directory, publish the new entry). Back up `witness.key`,
 [Running a witness](Running-a-Witness) §3.
 
 **Clients get `429` constantly behind my TLS proxy.**
-Every client arrives from the proxy's address. Start with
-`--max-conns-per-ip 256 --enroll-rate 6000` (or `fleet.py serve --behind-proxy`).
+Every client arrives from the proxy's address. Name the proxy with
+`--trusted-proxy <the range it connects from>` (and `--client-ip-header
+fly-client-ip` on Fly.io): limits then apply per client again. Raising
+`--max-conns-per-ip 256 --enroll-rate 6000` instead (what `fleet.py serve
+--behind-proxy` does) lets every client in together, and lets one client
+use all of it.
+
+**`GET /health` answers `503 degraded: ...`.**
+Either the last state write failed (a full disk, no inodes left, a
+read-only filesystem: that log got 500 and no cosignature), or the state
+disk is below `--min-free-mib` / `--min-free-inodes`, where new logs and
+new evidence are refused and known logs are still served. Free space (or
+grow the disk); the status clears on its own. `GET /` stays 200.
 
 **`witness verify-evidence` says the file does not prove equivocation (NOT PROVEN, exit 40; 30 before 0.5.0).**
 The file is not two log-signed checkpoints for one size with different

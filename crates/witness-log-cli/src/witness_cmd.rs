@@ -31,18 +31,16 @@
 //!   witness.lock   held while serving
 
 use crate::http::{self, Request, Response};
+use crate::witness_limits::{self, EvidenceLimits, EvidenceStore, Health, RateLimit, Reserve};
 use crate::witness_store::{persist_record, record_path, LogStore, DEFAULT_CACHE_CAPACITY};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use witness_log_core::c2sp::{
     canonical_origin, Checkpoint, Cosignature, NoteSignature, VerifierKey,
 };
@@ -56,9 +54,27 @@ const USAGE: &str = "usage:
       --json  print one JSON object (identity hex, c2sp vkey, org, data dir) and nothing else on stdout
   witness-log witness serve <dir> [--listen 127.0.0.1:7380] [--open-enrollment]
                                   [--max-logs 100000] [--max-conns 256] [--max-conns-per-ip 16]
-                                  [--enroll-rate 600]
-      Behind a reverse proxy every client shares the proxy's address:
-      raise --max-conns-per-ip and --enroll-rate to match.
+                                  [--enroll-rate 600] [--evidence-rate 60]
+                                  [--trusted-proxy CIDR]... [--client-ip-header x-forwarded-for]
+                                  [--max-evidence-mib 64] [--max-evidence-files 10000]
+                                  [--min-free-mib 64] [--min-free-inodes 4096]
+      Per client: --max-conns-per-ip connections (an IPv6 client is its /64);
+      --enroll-rate new logs and --evidence-rate kept equivocation proofs a
+      minute (an IPv6 client is its /48 for these).
+      Behind a reverse proxy, name the address range it connects from with
+      --trusted-proxy (repeatable, e.g. 10.0.0.0/8 or fdaa::/16). Only from those
+      peers, the client is taken from the rightmost X-Forwarded-For address that
+      is not itself in a trusted range, or from Fly-Client-IP with
+      --client-ip-header fly-client-ip; a missing or unparsable header leaves
+      the proxy's own address. Headers from any other peer are ignored. Without
+      --trusted-proxy every client behind a proxy shares the proxy's address,
+      and only raising --max-conns-per-ip and --enroll-rate lets them all in.
+      Disk: evidence/ keeps at most --max-evidence-mib and --max-evidence-files
+      (0 keeps none). With less than --min-free-mib or --min-free-inodes free on
+      the state disk, new logs (503) and new evidence are refused while logs
+      already enrolled keep advancing (0 turns a check off). GET /health answers
+      503 with the reason then, and after a failed state write until one
+      succeeds; GET / answers 200 while the process serves.
   witness-log witness add-log <dir> <origin> <log-vkey>
   witness-log witness info <http://witness-url>
   witness-log witness submit <journal> --directory <witnesses.json> [--out dossier.json]
@@ -175,7 +191,7 @@ fn cmd_verify_evidence(args: &[String]) -> ExitCode {
     }
 }
 
-fn now_s() -> u64 {
+pub(crate) fn now_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -603,9 +619,14 @@ struct Server {
     logs: LogStore,
     open_enrollment: bool,
     max_logs: usize,
-    /// Per-client enrollment rate limit: (window start, count).
-    enroll_rate: HashMap<IpAddr, (Instant, usize)>,
-    enroll_per_minute: usize,
+    /// Per-client enrollment rate limit (`--enroll-rate`).
+    enroll_rate: RateLimit,
+    /// `evidence/`, capped and rate-limited.
+    evidence: EvidenceStore,
+    /// Free space and inodes kept for logs already enrolled.
+    reserve: Reserve,
+    /// What `GET /health` reports; shared with the route outside the mutex.
+    health: Arc<Health>,
     started: u64,
     cosigned: u64,
     refused_forks: u64,
@@ -648,6 +669,53 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     let enroll_per_minute = match parse_n("--enroll-rate", DEFAULT_ENROLL_PER_MINUTE) {
         Ok(n) => n,
         Err(c) => return c,
+    };
+    // Disk limits: 0 is allowed (turns the check off, or keeps no evidence).
+    let parse_u64 = |f: &str, d: u64| -> Result<u64, ExitCode> {
+        match flag(args, f) {
+            None => Ok(d),
+            Some(v) => v
+                .parse()
+                .map_err(|_| usage_err(&format!("{f}: expected a non-negative integer"))),
+        }
+    };
+    macro_rules! or_exit {
+        ($e:expr) => {
+            match $e {
+                Ok(v) => v,
+                Err(c) => return c,
+            }
+        };
+    }
+    let evidence_limits = EvidenceLimits {
+        max_bytes: or_exit!(parse_u64(
+            "--max-evidence-mib",
+            witness_limits::DEFAULT_MAX_EVIDENCE_MIB
+        ))
+        .saturating_mul(1024 * 1024),
+        max_files: or_exit!(parse_u64(
+            "--max-evidence-files",
+            witness_limits::DEFAULT_MAX_EVIDENCE_FILES
+        )),
+        per_minute: or_exit!(parse_n(
+            "--evidence-rate",
+            witness_limits::DEFAULT_EVIDENCE_PER_MINUTE
+        )),
+    };
+    let reserve = Reserve {
+        min_free_bytes: or_exit!(parse_u64(
+            "--min-free-mib",
+            witness_limits::DEFAULT_MIN_FREE_MIB
+        ))
+        .saturating_mul(1024 * 1024),
+        min_free_inodes: or_exit!(parse_u64(
+            "--min-free-inodes",
+            witness_limits::DEFAULT_MIN_FREE_INODES
+        )),
+    };
+    let trust = match proxy_trust(args) {
+        Ok(t) => t,
+        Err(e) => return usage_err(&format!("witness serve: {e}")),
     };
     let (cfg, key) = match (load_config(&dir), load_key(&dir)) {
         (Ok(c), Ok(k)) => (c, k),
@@ -714,42 +782,95 @@ fn cmd_serve(args: &[String]) -> ExitCode {
         .map(|a| a.to_string())
         .unwrap_or(listen);
     eprintln!(
-        "witness {} listening on http://{bound} ({} logs, open enrollment: {})",
+        "witness {} listening on http://{bound} ({} logs, open enrollment: {}{})",
         cfg.key_name,
         logs.count(),
         if args.iter().any(|a| a == "--open-enrollment") {
             "on"
         } else {
             "off"
+        },
+        if trust.ranges.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", clients named by {} from {}",
+                match trust.header {
+                    http::ClientIpHeader::XForwardedFor => "X-Forwarded-For",
+                    http::ClientIpHeader::FlyClientIp => "Fly-Client-IP",
+                },
+                trust
+                    .ranges
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
         }
     );
+    let health = Arc::new(Health::new(&dir, reserve));
+    if let Some(why) = health.degraded() {
+        eprintln!("warning: degraded at start: {why}");
+    }
     let server = Arc::new(Mutex::new(Server {
         lock,
         refused_unproven: 0,
+        evidence: EvidenceStore::open(&dir, evidence_limits, reserve),
         dir,
         cfg,
         key,
         logs,
         open_enrollment: args.iter().any(|a| a == "--open-enrollment"),
         max_logs,
-        enroll_rate: HashMap::new(),
-        enroll_per_minute,
+        enroll_rate: RateLimit::new(enroll_per_minute),
+        reserve,
+        health: health.clone(),
         started: now_s(),
         cosigned: 0,
         refused_forks: 0,
     }));
     #[cfg(unix)]
     stop_cleanly_on_signal(server.clone());
-    let handler = Arc::new(move |req: &Request| route(&server, req));
-    http::serve(listener, max_conns, max_per_ip, handler);
+    let handler = Arc::new(move |req: &Request| route(&server, &health, req));
+    http::serve(listener, max_conns, max_per_ip, trust, handler);
     ExitCode::SUCCESS
 }
 
-fn route(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
+/// `--trusted-proxy CIDR` (repeatable) and `--client-ip-header`.
+pub(crate) fn proxy_trust(args: &[String]) -> Result<http::ProxyTrust, String> {
+    let mut trust = http::ProxyTrust::default();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--trusted-proxy" {
+            let v = args
+                .get(i + 1)
+                .ok_or("--trusted-proxy needs an address range, e.g. 10.0.0.0/8")?;
+            trust
+                .ranges
+                .push(http::Cidr::parse(v).map_err(|e| format!("--trusted-proxy {e}"))?);
+            i += 1;
+        }
+        i += 1;
+    }
+    if let Some(h) = flag(args, "--client-ip-header") {
+        if trust.ranges.is_empty() {
+            return Err(
+                "--client-ip-header applies to requests from a --trusted-proxy; give one".into(),
+            );
+        }
+        trust.header =
+            http::ClientIpHeader::parse(&h).map_err(|e| format!("--client-ip-header {e}"))?;
+    }
+    Ok(trust)
+}
+
+fn route(server: &Arc<Mutex<Server>>, health: &Health, req: &Request) -> Response {
     match (req.method.as_str(), req.path.as_str()) {
         ("POST", "/add-checkpoint") => add_checkpoint(server, req),
         ("GET", "/") => info(server),
-        ("GET", "/health") => Response::text(200, "ok\n"),
+        // Not behind the server's mutex: a health probe answers even while
+        // a decision is being persisted.
+        ("GET", "/health") => health.response(),
         (_, "/add-checkpoint") | (_, "/") | (_, "/health") => {
             Response::text(405, "method not allowed\n")
         }
@@ -771,6 +892,9 @@ fn info(server: &Arc<Mutex<Server>>) -> Response {
         "cosigned_since_start": s.cosigned,
         "proven_equivocations_since_start": s.refused_forks,
         "refused_unproven_since_start": s.refused_unproven,
+        "evidence_files": s.evidence.files(),
+        "evidence_not_kept_since_start": s.evidence.not_recorded,
+        "degraded": s.health.degraded(),
         "started_unix": s.started,
         "directory_entry": entry,
     });
@@ -832,26 +956,23 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
             if s.logs.count() >= s.max_logs {
                 return Response::text(503, "witness is at its log capacity\n").retry_after(3600);
             }
-            let ip = http::client_key(req.peer.ip());
-            let now = Instant::now();
-            let slot = s.enroll_rate.entry(ip).or_insert((now, 0));
-            if now.duration_since(slot.0) > Duration::from_secs(60) {
-                *slot = (now, 0);
+            // Known logs must always be able to advance: below the disk
+            // reserve no new log takes the space they need.
+            if let Some(why) = s.reserve.shortfall(&s.dir) {
+                eprintln!("not enrolling {origin}: {why}");
+                return Response::text(
+                    503,
+                    "witness is low on disk space; not enrolling new logs\n",
+                )
+                .retry_after(3600);
             }
-            if slot.1 >= s.enroll_per_minute {
-                let wait = 60u64
-                    .saturating_sub(now.duration_since(slot.0).as_secs())
-                    .max(1);
+            let client = http::enroll_key(req.client);
+            if let Err(wait) = s.enroll_rate.check(client) {
                 return Response::text(429, "enrollment rate limit\n").retry_after(wait);
             }
             let enrolled = KnownLog::from_canonical_request(&request);
             if enrolled.is_some() {
-                slot.1 += 1;
-            }
-            // Keep the rate table bounded.
-            if s.enroll_rate.len() > 10_000 {
-                s.enroll_rate
-                    .retain(|_, (t, _)| now.duration_since(*t) <= Duration::from_secs(60));
+                s.enroll_rate.spend(client);
             }
             match enrolled {
                 Some(k) => (k, true),
@@ -886,8 +1007,10 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
             if let Err(e) = s.logs.put(record, newly_enrolled) {
                 // DO NOT release the cosignature.
                 eprintln!("persist failed for {origin}: {e}; cosignature withheld");
+                s.health.set_persist_error(Some(&e));
                 return Response::text(500, "could not persist state; not cosigning\n");
             }
+            s.health.set_persist_error(None);
             s.cosigned += 1;
         }
         AddCheckpointOutcome::ConsistencyFailed {
@@ -895,7 +1018,7 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
             ..
         } => {
             s.refused_forks += 1;
-            record_evidence(&s.dir, proof);
+            s.evidence.record(proof, Some(http::enroll_key(req.client)));
         }
         AddCheckpointOutcome::ConsistencyFailed { .. } => {
             // Refused, but a failing proof is not proof of a fork: anyone
@@ -906,46 +1029,6 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
     }
     let (text, ctype) = outcome.http_body();
     Response::typed(outcome.http_status(), ctype, text)
-}
-
-/// Write a proven equivocation to `evidence/<sha256(origin)>.json`. One
-/// file per log, first proof wins: one proof is all anyone needs, storage
-/// is bounded by `--max-logs` (each proof is a few KiB since checkpoint
-/// bodies are capped), and no log's evidence can crowd out another's. The
-/// file's existence is the record that a log's proof is already kept, so
-/// nothing about it is held in memory.
-pub(crate) fn record_evidence(
-    dir: &Path,
-    proof: &witness_log_network::tlog_witness::EquivocationProof,
-) {
-    let ev_dir = dir.join("evidence");
-    let path = ev_dir.join(format!(
-        "{}.json",
-        hex::encode(Sha256::digest(proof.origin.as_bytes()))
-    ));
-    if path.exists() {
-        return;
-    }
-    let doc = serde_json::json!({
-        "observed_unix": now_s(),
-        "kind": "equivocation",
-        "proof": proof,
-    });
-    let res = fs::create_dir_all(&ev_dir).and_then(|_| {
-        let bytes = serde_json::to_vec_pretty(&doc).map_err(std::io::Error::other)?;
-        atomic_write(&path, &bytes)
-    });
-    match res {
-        Ok(()) => eprintln!(
-            "EQUIVOCATION by {}: two signed roots for one size; proof in {}",
-            proof.origin,
-            path.display()
-        ),
-        Err(e) => eprintln!(
-            "could not record equivocation proof for {}: {e}",
-            proof.origin
-        ),
-    }
 }
 
 // ------------------------------------------------------------------ info
@@ -1484,7 +1567,7 @@ pub(crate) fn post_add_checkpoint(
 /// A witness's response body, for a terminal: bounded, on one line, with
 /// every control character escaped. A witness is a remote party; its body
 /// must not be able to move the cursor or print a forged "✓ cosigned" line.
-fn untrusted_text(body: &str) -> String {
+pub(crate) fn untrusted_text(body: &str) -> String {
     let one_line: String = body
         .trim()
         .chars()
@@ -1626,6 +1709,7 @@ mod atomic_write_tests {
 #[cfg(test)]
 mod lock_tests {
     use super::*;
+    use std::time::Instant;
 
     /// `docker kill` then `docker start`: the witness is pid 1 both times,
     /// so the lock left behind names the new process's own pid. Before
@@ -1821,6 +1905,7 @@ mod lock_tests {
 #[cfg(test)]
 mod serve_tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use witness_log_core::merkle::{leaf_hash, MerkleTree};
     use witness_log_network::tlog_witness::EquivocationProof;
 
@@ -1893,6 +1978,11 @@ mod serve_tests {
         d
     }
 
+    const NO_RESERVE: Reserve = Reserve {
+        min_free_bytes: 0,
+        min_free_inodes: 0,
+    };
+
     /// A `serve` over `dir` as `cmd_serve` builds it, with a record cache
     /// of `cache` entries and `--max-logs max_logs`.
     fn server(dir: &Path, cache: usize, max_logs: usize) -> Arc<Mutex<Server>> {
@@ -1911,8 +2001,12 @@ mod serve_tests {
             logs: LogStore::open(dir, cache).unwrap(),
             open_enrollment: true,
             max_logs,
-            enroll_rate: HashMap::new(),
-            enroll_per_minute: usize::MAX,
+            enroll_rate: RateLimit::new(usize::MAX),
+            // No disk reserve: these tests must not depend on the free space
+            // of the machine running them (the reserve has its own test).
+            evidence: EvidenceStore::open(dir, EvidenceLimits::default(), NO_RESERVE),
+            reserve: NO_RESERVE,
+            health: Arc::new(Health::new(dir, NO_RESERVE)),
             started: 0,
             cosigned: 0,
             refused_forks: 0,
@@ -1920,6 +2014,11 @@ mod serve_tests {
     }
 
     fn post(server: &Arc<Mutex<Server>>, body: Vec<u8>) -> (u16, String) {
+        post_from(server, body, "127.0.0.1")
+    }
+
+    /// A request from `client` (as `http::serve` resolved it).
+    fn post_from(server: &Arc<Mutex<Server>>, body: Vec<u8>, client: &str) -> (u16, String) {
         let r = add_checkpoint(
             server,
             &Request {
@@ -1927,11 +2026,181 @@ mod serve_tests {
                 path: "/add-checkpoint".into(),
                 body,
                 peer: "127.0.0.1:9".parse().unwrap(),
+                client: client.parse().unwrap(),
                 host: None,
                 origin: None,
+                client_headers: Default::default(),
             },
         );
         (r.status, String::from_utf8_lossy(&r.body).into_owned())
+    }
+
+    fn health_of(server: &Arc<Mutex<Server>>) -> (u16, String) {
+        let r = server.lock().unwrap().health.response();
+        (r.status, String::from_utf8_lossy(&r.body).into_owned())
+    }
+
+    #[test]
+    fn trusted_proxy_flags() {
+        let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let t = proxy_trust(&a(&[
+            "d",
+            "--trusted-proxy",
+            "10.0.0.0/8",
+            "--trusted-proxy",
+            "fdaa::/16",
+        ]))
+        .unwrap();
+        assert_eq!(t.ranges.len(), 2);
+        assert_eq!(t.header, http::ClientIpHeader::XForwardedFor);
+        let t = proxy_trust(&a(&[
+            "d",
+            "--trusted-proxy",
+            "172.16.0.0/12",
+            "--client-ip-header",
+            "fly-client-ip",
+        ]))
+        .unwrap();
+        assert_eq!(t.header, http::ClientIpHeader::FlyClientIp);
+        assert!(proxy_trust(&a(&["d"])).unwrap().ranges.is_empty());
+        for bad in [
+            &["d", "--trusted-proxy", "10.0.0.0/40"][..],
+            &["d", "--trusted-proxy"],
+            &["d", "--client-ip-header", "fly-client-ip"],
+            &[
+                "d",
+                "--trusted-proxy",
+                "10.0.0.0/8",
+                "--client-ip-header",
+                "x-real-ip",
+            ],
+        ] {
+            assert!(proxy_trust(&a(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    /// Two outside audits: each attacker key cost one enrollment and one
+    /// same-size fork, a record and an evidence file, with no cap and no
+    /// rate limit on the second. Now evidence/ is capped in files and
+    /// bytes and kept at most --evidence-rate times a minute per client;
+    /// the answer to the fork (422) is the same either way.
+    #[test]
+    fn evidence_is_capped_and_rate_limited_and_the_answer_does_not_change() {
+        let dir = witness_dir("evidence-cap");
+        let srv = server(&dir, 8, 100);
+        let limits = EvidenceLimits {
+            max_bytes: u64::MAX,
+            max_files: 3,
+            per_minute: 1,
+        };
+        let off = Reserve {
+            min_free_bytes: 0,
+            min_free_inodes: 0,
+        };
+        srv.lock().unwrap().evidence = EvidenceStore::open(&dir, limits, off);
+        let fork = |seed: u8, client: &str| {
+            let honest = TestLog::new(seed, &["a", "b"]);
+            assert_eq!(post_from(&srv, honest.body(0), client).0, 200);
+            let other = TestLog::new(seed, &["a", "B"]);
+            let (st, body) = post_from(&srv, other.body(2), client);
+            assert_eq!(st, 422, "{body}");
+            evidence_path(&dir, &honest.origin()).exists()
+        };
+        assert!(fork(1, "192.0.2.1"), "kept");
+        assert!(
+            !fork(2, "192.0.2.1"),
+            "same client within the minute: not kept"
+        );
+        assert!(fork(3, "2001:db8:1:1::1"), "kept");
+        assert!(
+            !fork(4, "2001:db8:1:2::1"),
+            "another /64 of the same /48 is the same client"
+        );
+        assert!(fork(5, "198.51.100.1"), "another client: kept");
+        assert!(!fork(6, "203.0.113.1"), "--max-evidence-files reached");
+        {
+            let s = srv.lock().unwrap();
+            assert_eq!(s.refused_forks, 6);
+            assert_eq!(s.evidence.files(), 3);
+            assert_eq!(s.evidence.not_recorded, 3);
+        }
+        // A restart counts what evidence/ holds; the cap still applies.
+        let again = EvidenceStore::open(&dir, limits, off);
+        assert_eq!(again.files(), 3);
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Below the disk reserve the witness refuses new logs and new
+    /// evidence, keeps advancing the logs it already holds, and says so on
+    /// /health.
+    #[cfg(unix)]
+    #[test]
+    fn below_the_disk_reserve_known_logs_still_advance() {
+        let dir = witness_dir("reserve");
+        let srv = server(&dir, 8, 100);
+        let a = TestLog::new(1, &["a0"]);
+        assert_eq!(post(&srv, a.body(0)).0, 200);
+        assert_eq!(health_of(&srv).0, 200);
+
+        let full = Reserve {
+            min_free_bytes: u64::MAX,
+            min_free_inodes: 0,
+        };
+        {
+            let mut s = srv.lock().unwrap();
+            s.reserve = full;
+            s.health = Arc::new(Health::new(&dir, full));
+            s.evidence = EvidenceStore::open(&dir, EvidenceLimits::default(), full);
+        }
+        let (st, body) = post(&srv, TestLog::new(2, &["b0"]).body(0));
+        assert_eq!(st, 503, "{body}");
+        assert!(body.contains("low on disk space"), "{body}");
+        let a2 = TestLog::new(1, &["a0", "a1"]);
+        assert_eq!(post(&srv, a2.body(1)).0, 200, "a known log advances");
+        let fork = TestLog::new(1, &["a0", "x1"]);
+        assert_eq!(post(&srv, fork.body(2)).0, 422);
+        assert!(
+            !evidence_path(&dir, &a.origin()).exists(),
+            "no new evidence"
+        );
+        let (st, body) = health_of(&srv);
+        assert_eq!(st, 503);
+        assert!(
+            body.starts_with("degraded: ") && body.contains("--min-free-mib"),
+            "{body}"
+        );
+        let r = info(&srv);
+        let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+        assert!(v["degraded"].as_str().unwrap().contains("--min-free-mib"));
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A failed state write (the inode-exhaustion case) shows on /health
+    /// until a write succeeds again; until 0.7.3 /health said `ok`.
+    #[test]
+    fn a_failed_state_write_shows_on_health_until_one_succeeds() {
+        let dir = witness_dir("persist-fail");
+        let srv = server(&dir, 8, 100);
+        let a = TestLog::new(1, &["a0"]);
+        assert_eq!(post(&srv, a.body(0)).0, 200);
+        // Make the next write fail: logs/ is moved aside and a file stands
+        // in its place.
+        fs::rename(dir.join("logs"), dir.join("logs.aside")).unwrap();
+        fs::write(dir.join("logs"), b"").unwrap();
+        let (st, _) = post(&srv, TestLog::new(1, &["a0", "a1"]).body(1));
+        assert_eq!(st, 500);
+        let (st, body) = health_of(&srv);
+        assert_eq!(st, 503);
+        assert!(body.contains("the last state write failed"), "{body}");
+        assert!(!body.trim_end().contains('\n'), "one line: {body:?}");
+        fs::remove_file(dir.join("logs")).unwrap();
+        fs::rename(dir.join("logs.aside"), dir.join("logs")).unwrap();
+        assert_eq!(post(&srv, TestLog::new(1, &["a0", "a1"]).body(1)).0, 200);
+        assert_eq!(health_of(&srv), (200, "ok\n".to_string()));
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// `logs` as `GET /` reports it.

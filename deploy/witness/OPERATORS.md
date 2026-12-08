@@ -75,7 +75,7 @@ Endpoints:
 |---|---|
 | `POST /add-checkpoint` | the `c2sp.org/tlog-witness` protocol. 200 cosignature; 409 + the size the witness expects (`text/x.tlog.size`); 422 the log equivocated (refused, recorded if provable); 400/403/404 bad or unknown input |
 | `GET /` | JSON: software, vkey, `directory_entry`, log count, counters since start |
-| `GET /health` | `ok` |
+| `GET /health` | `ok`; `503 degraded: <reason>` while the state disk is below the reserve (`--min-free-mib`, `--min-free-inodes`) or after a failed state write until one succeeds |
 
 Logging is deliberately sparse: one line at start, one when a stale lock
 is taken over, one per proven equivocation. Counters are on `GET /`. There is
@@ -116,17 +116,37 @@ What that changes for an operator:
 The built-in server speaks plain HTTP; integrity rests on signatures, so
 TLS is for privacy and for looking normal to corporate egress filters.
 Terminate TLS in Caddy, nginx or your cloud load balancer and forward to
-`127.0.0.1:7380`. Because every client then arrives from the proxy's
-address, raise the per-address limits:
+`127.0.0.1:7380`. Every client then arrives from the proxy's address, so
+name the proxy:
 
 ```
---max-conns-per-ip 256 --enroll-rate 6000
+--trusted-proxy 127.0.0.1/32            # the range the proxy connects from; repeatable
+--client-ip-header fly-client-ip        # only on Fly.io (default: x-forwarded-for)
 ```
 
-(defaults: 16 connections and 600 new enrollments per minute per address;
-`--max-conns 256` total and `--max-logs 100000` are independent of the
-proxy). Request limits are fixed: 8 KiB head, 64 KiB body, 10 s per
-request, chunked bodies refused.
+From those peers only, the client is the rightmost `X-Forwarded-For`
+address outside the trusted ranges (or `Fly-Client-IP`), and the
+per-client limits apply to it: 16 connections (`--max-conns-per-ip`), 600
+new logs (`--enroll-rate`) and 60 kept equivocation proofs
+(`--evidence-rate`) a minute. Headers from any other peer are ignored,
+and a missing or unparsable one leaves the proxy's address. Without
+`--trusted-proxy` the only option is to raise `--max-conns-per-ip 256
+--enroll-rate 6000`, which lets one client take every slot. In the
+container image, `WITNESS_TRUSTED_PROXY` (space-separated ranges) and
+`WITNESS_CLIENT_IP_HEADER` set these. `--max-conns 256` total and
+`--max-logs 100000` are independent of the proxy. Request limits are
+fixed: 8 KiB head, 64 KiB body, 10 s per request, chunked bodies refused.
+
+### Disk
+
+Each log is one record file and each kept equivocation proof one evidence
+file: an inode and a block each. `evidence/` is capped at
+`--max-evidence-mib 64` and `--max-evidence-files 10000`. Below
+`--min-free-mib 64` or `--min-free-inodes 4096` free on the state disk the
+witness enrolls no new log (503) and keeps no new proof, so every log it
+already holds can still advance, and `GET /health` says why. On a 1 GB
+volume (65,536 inodes on ext4) set `--max-logs 50000`, below what the
+inodes hold.
 
 ### systemd
 

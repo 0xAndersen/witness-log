@@ -160,6 +160,7 @@ mod log_cmd;
 mod silence_cmd;
 mod testnet;
 mod witness_cmd;
+mod witness_limits;
 mod witness_store;
 mod wnet_cmd;
 
