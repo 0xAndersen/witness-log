@@ -758,10 +758,53 @@ impl Server {
 /// bounded by `--max-logs`, not by this.
 const DEFAULT_ENROLL_PER_MINUTE: usize = 600;
 
+/// Every argument after `<dir>` is a flag `witness serve` knows, followed by
+/// a value unless it is a switch.
+fn serve_flags_known(args: &[String]) -> Result<(), String> {
+    const VALUED: &[&str] = &[
+        "--listen",
+        "--max-logs",
+        "--max-conns",
+        "--max-conns-per-ip",
+        "--enroll-rate",
+        "--evidence-rate",
+        "--max-evidence-mib",
+        "--max-evidence-files",
+        "--min-free-mib",
+        "--min-free-inodes",
+        "--trusted-proxy",
+        "--client-ip-header",
+    ];
+    let switches = ["--open-enrollment", ACCEPT_RESTORED_STATE];
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if VALUED.contains(&a) {
+            match args.get(i + 1) {
+                Some(v) if !v.starts_with("--") => i += 2,
+                _ => return Err(format!("witness serve: {a} requires a value")),
+            }
+        } else if switches.contains(&a) {
+            i += 1;
+        } else {
+            return Err(format!(
+                "witness serve: unknown argument {}",
+                witness_log_core::echo::quoted(a)
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn cmd_serve(args: &[String]) -> ExitCode {
     let Some(dir) = args.first().filter(|a| !a.starts_with("--")) else {
         return usage_err("witness serve: missing <dir>");
     };
+    // Several of these flags carry security meaning (--trusted-proxy, the
+    // disk reserve): a misspelt one silently doing nothing is not safe.
+    if let Err(e) = serve_flags_known(args) {
+        return usage_err(&e);
+    }
     let dir = PathBuf::from(dir);
     let listen = flag(args, "--listen").unwrap_or_else(|| "127.0.0.1:7380".into());
     let parse_n = |f: &str, d: usize| -> Result<usize, ExitCode> {

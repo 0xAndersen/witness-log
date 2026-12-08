@@ -10,6 +10,31 @@ fixed. Upgrade if you verify dossiers, run a witness, or use the hook, MCP
 server or commerce profiles. No secret, key or token was found in the
 history or in any published package.
 
+### Upgrading
+
+- **Stop every 0.7.2 witness, journal or fleet process before starting
+  0.7.3 on the same directory.** 0.7.3 refuses a 0.7.2 lock whose process
+  is still running, and says so; on Windows a lock left by a crashed 0.7.2
+  process may need deleting by hand.
+- `witness serve` now refuses flags it does not know (a misspelt
+  `--trusted-proxy` used to do nothing), and `witness add-log` needs the
+  witness stopped.
+- The GitHub Action at `@v0.7.3` needs `gh`, `git` and a token on the
+  runner to check provenance; without them the step fails unless you name
+  a version and set `verify-provenance: false`. Callers pinned to an older
+  tag are unaffected.
+- Python: `ap2.receipt_proof` (and the vi and x402 equivalents) takes
+  `settlement_nonce=`; MCP `submit_to_witnesses` refuses a caller-supplied
+  directory unless the operator allows it; `redact_audit_entry` needs the
+  session opened in the same server process; exported files are mode 0600.
+- `journal serve`'s `/submit` accepts only directories given with
+  `--directory` at startup.
+- Rust library: `WitnessPolicy::evaluate` refuses a report read back from
+  JSON (it carries no per-operator witness times), and
+  `compare_checkpoints` returns `Extends`, not `Rollback`, when the supplied
+  proof shows the smaller head is a prefix (a restore to a prefix is then
+  not called a rollback; compare tree sizes yourself if that matters).
+
 ### Verdicts that change (lower only)
 
 - **A log operator's own witnesses no longer make a split view look
@@ -101,7 +126,10 @@ history or in any published package.
   the daemon's own log; `submit` is ok only when the minimum cosigned;
   `--expect-identity` refuses to record under another identity; `install`
   prints the absolute script path and says that without `--strict` the hook
-  fails open. A resumed `open()` reattaches its payload store.
+  fails open, and pastes into that command only a validated, quoted
+  identity (the journal is writable by the agent). A resumed `open()`
+  reattaches its payload store. `*.receipts` is ignored by git, Docker and
+  starter projects.
 
 ### JavaScript clients (not on npm yet)
 

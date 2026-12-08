@@ -37,6 +37,12 @@ on:
 permissions:
   contents: read
 
+# One run per tag at a time, so two dispatches cannot both pass `check`
+# before either has created the release. Never cancelled midway.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 

@@ -491,12 +491,9 @@ fn check_lock(r: &mut Report, journal: &str) {
 // --------------------------------------------------------------- directory
 
 fn label(s: &str) -> String {
-    // The verifier's normalisation of operator names (trim, collapse
-    // whitespace, lowercase), so the counts here match what `verify` does.
-    s.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    // The verifier's own normalisation of operator names (pinned Unicode
+    // folding), so the counts here match what `verify` does.
+    witness_log_network::normalize_label(s)
 }
 
 fn check_directory(
