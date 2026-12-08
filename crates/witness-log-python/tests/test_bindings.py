@@ -610,7 +610,7 @@ def test_corpus_15_evidence_known_heads_and_labels():
         assert len(r["known_heads_unchecked"]) == e["known_heads_unchecked"], c["name"]
         assert (r["quorum"] or {}).get("valid_receipts") == e["valid_receipts"], c["name"]
         assert (r["quorum"] or {}).get("distinct_independent_operators") == e["independent_operators"], c["name"]
-    assert seen == {2, 10, 11, 20, 30, 40}
+    assert seen == {0, 2, 10, 11, 20, 30, 40}
 
 
 def _corpus_case(v, c, dossier_json):
