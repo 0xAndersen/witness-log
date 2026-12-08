@@ -47,9 +47,14 @@ fn draws(c: char) -> bool {
 
 struct Tmp(PathBuf);
 impl Tmp {
+    // The two tests run in parallel in one process, and macOS clocks tick
+    // in microseconds, so pid and time alone can name the same directory
+    // twice; the first test to finish then deletes the other's files.
     fn new() -> Self {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let p = std::env::temp_dir().join(format!(
-            "wl-terminal-{}-{}",
+            "wl-terminal-{}-{n}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

@@ -63,3 +63,7 @@ clients/node/native/
 web/pkg/
 web/pkg-go/
 web/test/_tampered.json
+
+# maintainer notes kept outside the repository's history
+/.tmp-status/
+/claude/
