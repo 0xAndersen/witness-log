@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.7.2 — 2026-12-08
+
+A dependency release. No verdict, exit code, leaf encoding or wire format
+changes; corpora are byte-identical.
+
+### serde_json 1.0.157
+
+`serde_json` 1.0.157 fixes two advisories published on 2026-12-06. Both
+need its `raw_value` feature, which `witness-log-network` and
+`witness-log-wasm` turn on, so every build of the CLI, the Python wheel,
+the Node binding and the wasm verifier had it.
+
+- [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html):
+  a crafted input could get past serde_json's nesting limit and overflow
+  the stack while parsing a `Value`.
+- [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html):
+  a `RawValue` taken from a `Map` was not checked to hold one valid JSON
+  value.
+
+A dossier, a directory and witness evidence are all untrusted input, so
+the fix ships whether or not a path to either has been shown. Upgrade if
+you verify dossiers that other people hand you.
+
+### Other changes
+
+- `pin-project-lite` 0.2.19 replaces a yanked version.
+- [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+  (`curve25519-dalek` 4.1.3) is recorded in `deny.toml` as not
+  applicable. It affects only the AVX-512 backend, which this version
+  enables only on a nightly compiler; release builds use stable. The fix
+  is in `curve25519-dalek` 5.1, which needs Rust 1.85, above this
+  project's 1.75 minimum; the move is planned for the next minor release.
+- The `status` workflow runs hourly instead of every 10 minutes, and
+  does nothing while the witness registry is empty. Fuzzing and the
+  live framework checks run weekly instead of nightly.
+- URL-refusal tests use a neutral path.
+
 ## 0.7.1 — 2026-11-11
 
 A security release for anyone who runs `verify`, `bind` or `diff` on a
