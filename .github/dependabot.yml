@@ -48,6 +48,12 @@ updates:
     open-pull-requests-limit: 2
     cooldown:
       default-days: 7
+    # The project's own packages, including the Node platform packages, are
+    # not on npm yet: anything published under those names is not ours, and
+    # a bump to it must never be proposed.
+    ignore:
+      - dependency-name: "@witness-log/*"
+      - dependency-name: "create-witness-log"
     groups:
       npm:
         patterns: ["*"]
