@@ -56,10 +56,26 @@ function parseArgs(argv) {
   return opts;
 }
 
+/**
+ * The @witness-log packages are not on npm yet. Until they are, a project
+ * that names them by version would install whatever the registry serves
+ * under those names, which anyone can register. So a project is only
+ * created against a local checkout (`--local`); flip this when the
+ * packages are published by the project.
+ */
+export const PACKAGES_PUBLISHED = false;
+
 export function create(opts) {
   const templates = readdirSync(templatesDir);
   if (!templates.includes(opts.template)) {
     throw new Error(`unknown template ${JSON.stringify(opts.template)}; available: ${templates.join(", ")}`);
+  }
+  if (!opts.local && !PACKAGES_PUBLISHED) {
+    throw new Error(
+      "the @witness-log npm packages are not published yet, so `npm install` would fetch whatever " +
+        "npm serves under those names. Build them from a release tag and pass --local <path to clients/> " +
+        "(docs/wiki/Quickstart-TypeScript.md).",
+    );
   }
   const dir = resolve(opts.dir ?? `witness-log-${opts.template}`);
   if (existsSync(dir) && readdirSync(dir).length > 0) {

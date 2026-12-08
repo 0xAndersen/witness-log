@@ -237,3 +237,13 @@ describe("the generated src/verify.mjs: witness-log verify's flags and exit code
     }
   });
 });
+
+it("without --local it refuses, because the npm names are not published yet", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cwl-nolocal-"));
+  const target = join(dir, "proj");
+  const r = spawnSync(process.execPath, [bin, target], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /not published yet/);
+  assert.equal(existsSync(target), false);
+  rmSync(dir, { recursive: true, force: true });
+});
