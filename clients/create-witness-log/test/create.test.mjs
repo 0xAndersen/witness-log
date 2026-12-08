@@ -2,18 +2,22 @@
  * Generates each template into a temp dir with `--local` (file: links to
  * this checkout's packages, which must be built: `npm run build` in
  * clients/node and clients/ai-sdk), installs it, runs its tests and `npm
- * start`, and checks the dossier it wrote verifies.
+ * start`, and checks the dossier it wrote verifies. Runs the templates'
+ * `src/verify.mjs` against a dossier two operators cosigned, with every
+ * flag `witness-log verify` takes and typos of them.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const bin = join(here, "..", "bin", "create-witness-log.js");
+const templatesDir = join(here, "..", "templates");
 const clients = resolve(here, "..", "..");
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 const nativeBuilt = existsSync(join(clients, "node", "native", "index.js")) && existsSync(join(clients, "node", "dist", "src", "index.js"));
@@ -75,4 +79,124 @@ describe("create-witness-log", () => {
       }
     });
   }
+});
+
+/**
+ * A `c2sp.org/tlog-witness` witness as a function from an add-checkpoint
+ * body to the 200 body: a `cosignature/v1` line under a fresh Ed25519 key.
+ */
+function fakeWitness(name, org) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const pub = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url");
+  const keyName = `${name}.test/w`;
+  const entry = { name, operator_org: org, url: `http://${name}.test`, pubkey: pub.toString("hex"), runtime: "agent", compute_provider: null, is_project_operated: false };
+  const cosign = (body) => {
+    const note = body.slice(body.indexOf("\n\n") + 2);
+    const noteText = note.slice(0, note.indexOf("\n\n") + 1);
+    const timestamp = Math.floor(Date.now() / 1000);
+    const sig = sign(null, Buffer.from(`cosignature/v1\ntime ${timestamp}\n${noteText}`), privateKey);
+    const keyId = createHash("sha256").update(Buffer.concat([Buffer.from(keyName), Buffer.from([0x0a, 0x04]), pub])).digest().subarray(0, 4);
+    const ts = Buffer.alloc(8);
+    ts.writeBigUInt64BE(BigInt(timestamp));
+    return `— ${keyName} ${Buffer.concat([keyId, ts, sig]).toString("base64")}\n`;
+  };
+  return { entry, cosign };
+}
+
+/** A dossier cosigned by two witnesses of two operators, written with its directory into `dir`. */
+async function witnessedDossier(dir) {
+  const { openLog } = await import("@witness-log/node");
+  const w1 = fakeWitness("w1", "Org One");
+  const w2 = fakeWitness("w2", "Org Two");
+  const byHost = { "w1.test": w1, "w2.test": w2 };
+  const fetch = async (url, init) => new Response(byHost[new URL(url).host].cosign(String(init.body)), { status: 200 });
+  const log = openLog(join(dir, "agent.jsonl"));
+  log.appendIntent("a");
+  log.appendResult("b");
+  const r = await log.submit([w1.entry, w2.entry], { min: 2, fetch });
+  assert.equal(r.ok, true, JSON.stringify(r.outcomes));
+  const identity = log.identityPubkey;
+  const rootHash = log.rootHash;
+  log.close();
+  writeFileSync(join(dir, "dossier.json"), JSON.stringify(r.dossier));
+  writeFileSync(join(dir, "trusted.json"), JSON.stringify({ witnesses: [w1.entry, w2.entry] }));
+  // Two more witnesses that did not cosign: two of four is not a strict majority.
+  const wide = [w1.entry, w2.entry, fakeWitness("w3", "Org Three").entry, fakeWitness("w4", "Org Four").entry];
+  writeFileSync(join(dir, "wide.json"), JSON.stringify({ witnesses: wide }));
+  return { identity, rootHash };
+}
+
+describe("the generated src/verify.mjs: witness-log verify's flags and exit codes", () => {
+  it("is the same file in every template", () => {
+    assert.equal(readFileSync(join(templatesDir, "ai-sdk", "src", "verify.mjs"), "utf8"), readFileSync(join(templatesDir, "plain", "src", "verify.mjs"), "utf8"));
+  });
+
+  it("refuses unknown flags and missing values (exit 2) and maps every verdict to the CLI's code", { skip: nativeBuilt ? false : "build clients/node first (npm run build)", timeout: 120_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cwl-verify-"));
+    try {
+      const { identity } = await witnessedDossier(dir);
+      const other = "ab".repeat(32);
+      writeFileSync(join(dir, "not-a-dossier.json"), "this is not JSON");
+      writeFileSync(join(dir, "array-evidence.json"), "[]");
+      writeFileSync(join(dir, "not-evidence.json"), JSON.stringify({ hello: 1 }));
+      const tampered = JSON.parse(readFileSync(join(dir, "dossier.json"), "utf8"));
+      tampered.leaves[1].payload_hash = "00".repeat(32);
+      writeFileSync(join(dir, "tampered.json"), JSON.stringify(tampered));
+
+      const d = "dossier.json";
+      const trusted = ["--directory", "trusted.json"];
+      const cases = [
+        // [args, exit code, output]
+        [[d, ...trusted, "--identity", identity], 0, /WITNESSED \(TypeScript verifier\), WITNESSED \(Rust verifier\)/],
+        [[d, ...trusted, "--strict"], 0],
+        // The audit's cases: each used to exit 0 (WITNESSED).
+        [[d, ...trusted, "--idenity", other], 2, /Unknown option '--idenity'/],
+        [[d, ...trusted, "--identity"], 2, /argument missing/],
+        [[d, ...trusted, "--subject-org", "org one"], 10, /CONSISTENT-UNWITNESSED/],
+        [[d, ...trusted, "--evidence", "x"], 2, /cannot read --evidence "x"/],
+        // A wrong identity is a verdict, not a usage error.
+        [[d, ...trusted, "--identity", other], 40, /INVALID/],
+        [[d, ...trusted, "--identity", "xyz"], 2, /64 hex/],
+        [[d, ...trusted, "--identity", "--directory", "trusted.json"], 2],
+        [[d, ...trusted, "--min", "2"], 2, /Unknown option '--min'/],
+        [[d, ...trusted, "--json"], 2, /witness-log verify/],
+        [[d, ...trusted, "--explain"], 2],
+        [[d, ...trusted, "--no-strict"], 2],
+        [[d, "extra.json", ...trusted], 2, /unexpected extra argument/],
+        [[...trusted], 2, /missing <dossier.json>/],
+        [["not-a-dossier.json", ...trusted], 2],
+        [["missing.json"], 2, /cannot read dossier/],
+        [[d, "--directory", "missing.json"], 2],
+        [[d, "--directory", "not-a-dossier.json"], 2],
+        [[d, ...trusted, "--revocations", "missing.json"], 2],
+        [[d, ...trusted, "--evidence", "array-evidence.json"], 2, /not an evidence file/],
+        [[d, ...trusted, "--evidence", "not-evidence.json"], 2],
+        [[d, ...trusted, "--threshold", "1.5"], 2],
+        [[d, ...trusted, "--threshold", "0x1"], 2],
+        [[d, ...trusted, "--threshold", "1"], 0],
+        [[d, ...trusted, "--min-witnesses", "0"], 2],
+        [[d, ...trusted, "--min-witnesses", "2.5"], 2],
+        [[d, ...trusted, "--min-witnesses", "3"], 10],
+        [[d, ...trusted, "--subject-org", "  "], 2],
+        [[d, ...trusted, "--accept-fleet-anchor"], 2, /requires --subject-org/],
+        [[d, ...trusted, "--known-head", `1:${"00".repeat(32)}`], 30, /DIVERGED/],
+        [[d, ...trusted, "--known-head", "nonsense"], 2],
+        [[d, "--directory", "wide.json", "--min-witnesses", "2"], 11, /strict majority/],
+        [[d, "--directory", "wide.json", "--min-witnesses", "2", "--allow-sub-majority"], 0],
+        [[d], 20, /UNANCHORED/],
+        [["tampered.json", ...trusted], 40, /INVALID/],
+        [["--help"], 0, /usage:/],
+      ];
+      for (const template of ["plain", "ai-sdk"]) {
+        const script = join(templatesDir, template, "src", "verify.mjs");
+        for (const [args, code, out] of cases) {
+          const r = run(process.execPath, [script, ...args], dir);
+          assert.equal(r.code, code, `${template}: verify.mjs ${args.join(" ")}\n${r.out}`);
+          if (out) assert.match(r.out, out, `${template}: verify.mjs ${args.join(" ")}`);
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
