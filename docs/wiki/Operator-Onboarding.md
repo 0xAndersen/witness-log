@@ -296,8 +296,8 @@ commands are in
 [SECURITY.md](https://github.com/0xAndersen/witness-log/blob/main/SECURITY.md#verifying-a-release)
 and [`AGENT_OPERATOR.md` §1](https://github.com/0xAndersen/witness-log/blob/main/deploy/witness/AGENT_OPERATOR.md#1-install).
 
-Then the user, the witness and the unit, whose SHA-256 must match (the
-same pin `cloud-init.yaml` uses):
+Then the user, the witness and the unit, whose SHA-256 must match (CI
+checks it against the unit of the release `VER` names):
 
 ```sh
 sudo useradd --system --home /var/lib/witness-log --shell /usr/sbin/nologin witness-log

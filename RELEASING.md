@@ -51,6 +51,10 @@ and are the owner's to set, once.
      pass, and *Require review from Code Owners* (`.github/CODEOWNERS`:
      the registry, workflows, `action.yml`, `deploy/`, this file). Keep
      yourself on the bypass list so your own changes can still be merged.
+     `register-witness.yml` and `deploy-fleet.yml` push to `main` as
+     github-actions[bot]: either put GitHub Actions on the bypass list
+     too, or run those two by hand and merge their changes as pull
+     requests, or they will be rejected.
    - Tags `v*`: block updates and deletions, so a published release tag
      can never be moved to another commit (creation stays allowed:
      `release.yml` creates the tag).
@@ -77,12 +81,10 @@ release refuses; it needs a draft-then-publish release step first.
 1. Bump `version` in `Cargo.toml` (workspace) and
    `crates/witness-log-python/Cargo.toml`, and the `version = "…"` on the
    inter-crate dependencies in `crates/*/Cargo.toml`. Move the CHANGELOG's
-   top section under the new version and date. Bump the tag the systemd
-   unit is fetched from in `deploy/witness/cloud-init.yaml`
-   (`WL_REF="vX.Y.Z"`, twice: the env file and the `${WL_REF:-...}`
-   default) and `VER=` in `deploy/witness/AGENT_OPERATOR.md` and
-   `docs/wiki/Operator-Onboarding.md`, plus the image tag in the operator
-   docs; `grep -rn 'v0\.[0-9]*\.[0-9]' deploy docs/wiki/Operator-Onboarding.md`
+   top section under the new version and date. Bump `VER=` in
+   `deploy/witness/AGENT_OPERATOR.md` and `docs/wiki/Operator-Onboarding.md`,
+   plus the image tag in the operator docs (not `cloud-init.yaml`: its
+   `WL_VERSION`, `WL_REF` and both checksums move together in step 7); `grep -rn 'v0\.[0-9]*\.[0-9]' deploy docs/wiki/Operator-Onboarding.md`
    finds them, except cloud-init's pins (step 7). If
    `deploy/witness/witness-log-witness.service` changed, CI names the new
    `UNIT_SHA256` for the two guides. (`cloud-init.yaml` keeps installing

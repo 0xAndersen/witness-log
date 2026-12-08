@@ -155,8 +155,8 @@ registry entry.
 ## 3. Run it under systemd
 
 The unit file is fetched at the release tag, not a branch, and must have
-the SHA-256 below (the same pin `cloud-init.yaml` uses; CI keeps the two
-equal). `sha256sum -c` failing means the file is not the released unit:
+the SHA-256 below (CI checks it against the unit in the commit `VER`
+names). `sha256sum -c` failing means the file is not the released unit:
 stop.
 
 ```sh
