@@ -43,6 +43,7 @@
 - [Operator onboarding](Operator-Onboarding)
 - [Witness status](https://github.com/0xAndersen/witness-log/blob/status/STATUS.md)
 - [Running a witness](Running-a-Witness)
+  - [Operator charter](Operator-Charter)
 - [Compliance](Compliance)
 - [Threat model](Threat-Model)
 - [Spec and interop](Spec-and-Interop)
