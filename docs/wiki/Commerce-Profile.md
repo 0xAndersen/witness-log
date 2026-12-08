@@ -65,6 +65,26 @@ proof so a verifier can recompute the hash and fetch the settlement from
 `anchor_url` itself. Off-chain rails use a CAIP-2 style identifier the
 profile defines (`vi.offchain_chain_id("visa")`).
 
+The proof carries no settlement data (0.7.3+). Every dossier you hand on
+carries every proof, and an anchor leaf cannot be forgotten, so through
+0.7.2 a card settlement's `card_last4` or cardholder name ended up in
+cleartext in every export. The proof now holds
+`settlement_salted_sha256` = SHA-256 of the RFC 8785 bytes of
+`{"nonce": <random>, "settlement": <settlement>}`
+(`ap2.settlement_commitment`) next to `chain_id`, `tx_ref`, `account` and
+the mandate reference. `record_receipt` keeps the settlement and nonce in
+`<journal>.receipts` (mode 0600); `dispute_export` puts them in the
+dispute bundle (`settlement`, `settlement_nonce`, `settlement_verified`),
+and `ap2.forget_receipt(log, index)` erases them, after which the
+commitment reveals nothing. Receipts written by older releases keep the
+settlement in the proof and still verify and bind.
+
+For a grant recorded with `salted=True, nonce=...`, pass the same
+`nonce=` to `record_receipt`: the proof then names the grant's salted
+reference (`authorization_scope_hash`) instead of `mandate_sha256`, which
+would let anyone holding a candidate mandate confirm the receipt refers to
+it. `bind_profile_ap2(..., mandate=..., nonce=...)` matches either form.
+
 ## Binding the two logs
 
 ```python

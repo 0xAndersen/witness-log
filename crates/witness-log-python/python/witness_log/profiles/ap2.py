@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 from collections import Counter
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -45,6 +46,9 @@ __all__ = [
     "record_grant",
     "receipt_proof",
     "record_receipt",
+    "settlement_commitment",
+    "forget_receipt",
+    "read_openings",
     "bind_dossiers",
     "bind_profile_ap2",
     "dispute_export",
@@ -155,32 +159,64 @@ def _check_caip(chain_id: str, account: Optional[str]) -> None:
             raise ValueError(f"account {account!r} is not on chain {chain_id!r}")
 
 
+#: The proof field that commits to the settlement since 0.7.3: hex
+#: ``SHA-256(JCS({"nonce": <nonce>, "settlement": <settlement>}))``. Through
+#: 0.7.2 the proof carried the whole settlement as ``"settlement"``, in
+#: cleartext in every exported dossier, and an anchor leaf cannot be
+#: forgotten. Such receipts still verify: the leaf commits to the proof
+#: text, whatever it holds.
+SETTLEMENT_COMMITMENT = "settlement_salted_sha256"
+
+
+def settlement_commitment(settlement: Mapping[str, Any], nonce: str) -> str:
+    """``SHA-256(JCS({"nonce": nonce, "settlement": settlement}))`` as hex:
+    what a receipt's proof carries instead of the settlement. Whoever is
+    shown the settlement and the nonce (a dispute bundle) recomputes it;
+    without the nonce a low-entropy settlement cannot be guessed from it."""
+    return hashlib.sha256(_jcs.canonicalize({"nonce": str(nonce), "settlement": dict(settlement)})).hexdigest()
+
+
 def receipt_proof(
     settlement: Mapping[str, Any],
     *,
     chain_id: str,
     account: Optional[str],
     tx_ref: str,
+    settlement_nonce: str,
     mandate: Union[Mapping[str, Any], bytes, str, None] = None,
+    nonce: Optional[str] = None,
     profile: str = "ap2",
 ) -> str:
     """The anchor proof JSON for a settlement, as text. ``SHA-256`` of
     exactly this text is what the ``ExternalAnchor`` leaf commits to
     (``anchor_proof_hash``); the verifier recomputes it from the carried
-    JSON, so the text is canonical (JCS) and must not be reformatted."""
+    JSON, so the text is canonical (JCS) and must not be reformatted.
+
+    The proof travels in every dossier, so it carries no settlement data:
+    ``settlement_salted_sha256`` (:func:`settlement_commitment` with
+    ``settlement_nonce``) commits to it. ``mandate`` adds
+    ``mandate_sha256``, or, when the grant was recorded ``salted=True``
+    with ``nonce``, ``authorization_scope_hash``: the salted reference the
+    grant leaf already carries, never the unsalted mandate hash a salted
+    grant exists to keep out of the record."""
     _check_caip(chain_id, account)
     if not tx_ref:
         raise ValueError("tx_ref is required (the processor's or chain's reference for the settlement)")
+    if not settlement_nonce:
+        raise ValueError("settlement_nonce is required (a random string; record_receipt makes and keeps one)")
     body: Dict[str, Any] = {
         "profile": profile,
         "chain_id": chain_id,
         "tx_ref": str(tx_ref),
-        "settlement": dict(settlement),
+        SETTLEMENT_COMMITMENT: settlement_commitment(settlement, settlement_nonce),
     }
     if account is not None:
         body["account"] = account
     if mandate is not None:
-        body["mandate_sha256"] = mandate_hash(mandate)
+        if nonce:
+            body["authorization_scope_hash"] = hashlib.sha256(grant_scope_bytes(mandate, salted=True, nonce=nonce)).hexdigest()
+        else:
+            body["mandate_sha256"] = mandate_hash(mandate)
     return _jcs.dumps(body)
 
 
@@ -193,18 +229,122 @@ def record_receipt(
     tx_ref: str,
     anchor_url: str,
     mandate: Union[Mapping[str, Any], bytes, str, None] = None,
+    nonce: Optional[str] = None,
     profile: str = "ap2",
 ) -> int:
-    """Append an ``ExternalAnchor`` leaf whose proof is the settlement
-    record. ``chain_id`` is CAIP-2 (``eip155:8453``), ``account`` CAIP-10
-    (``eip155:8453:0x...``; optional for card rails), ``tx_ref`` the
-    transaction hash or processor reference, ``anchor_url`` where the
-    settlement can be re-fetched (an explorer or processor URL; http(s)
-    is required by the leaf rules). Passing ``mandate`` embeds its hash
-    so the receipt is tied to the grant it settles. Returns the leaf
-    index. The proof text hashes to the leaf's ``anchor_proof_hash``."""
-    proof = receipt_proof(settlement, chain_id=chain_id, account=account, tx_ref=tx_ref, mandate=mandate, profile=profile)
-    return log.append_external_anchor(anchor_url, proof)
+    """Append an ``ExternalAnchor`` leaf for a settlement. ``chain_id`` is
+    CAIP-2 (``eip155:8453``), ``account`` CAIP-10 (``eip155:8453:0x...``;
+    optional for card rails), ``tx_ref`` the transaction hash or processor
+    reference, ``anchor_url`` where the settlement can be re-fetched (an
+    explorer or processor URL; http(s) is required by the leaf rules).
+    Returns the leaf index. The proof text hashes to the leaf's
+    ``anchor_proof_hash``.
+
+    The settlement itself stays out of the leaf (see :func:`receipt_proof`):
+    the proof commits to it under a fresh random nonce, and the nonce and
+    the settlement are kept in ``<journal>.receipts`` (mode 0600; in memory
+    for a log without a path) for :func:`dispute_export`, which puts them
+    in the dispute bundle. :func:`forget_receipt` erases them.
+
+    Passing ``mandate`` ties the receipt to the grant it settles. If the
+    grant was recorded with ``salted=True``, pass the same ``nonce`` here:
+    the proof then names the salted reference, not the mandate's hash."""
+    settlement = dict(settlement)
+    settlement_nonce = secrets.token_hex(16)
+    proof = receipt_proof(
+        settlement,
+        chain_id=chain_id,
+        account=account,
+        tx_ref=tx_ref,
+        settlement_nonce=settlement_nonce,
+        mandate=mandate,
+        nonce=nonce,
+        profile=profile,
+    )
+    index = log.append_external_anchor(anchor_url, proof)
+    _keep_opening(log, index, {"nonce": settlement_nonce, "settlement": settlement})
+    return index
+
+
+# Openings ({"nonce", "settlement"}) of receipts appended to logs without a
+# journal path, by id(log): WitnessLog cannot be weakly referenced.
+# dispute_export checks an opening against the proof before using it.
+_memory_openings: Dict[int, Dict[int, Dict[str, Any]]] = {}
+
+
+def receipts_path(journal_path: str) -> str:
+    """``<journal>.receipts``: one JSON line per receipt,
+    ``{"i": <anchor leaf index>, "nonce", "settlement"}``, mode 0600."""
+    return journal_path + ".receipts"
+
+
+def _log_path(log: Any) -> Optional[str]:
+    path = getattr(log, "path", None)
+    return path() if callable(path) else None
+
+
+def _keep_opening(log: Any, index: int, opening: Dict[str, Any]) -> None:
+    path = _log_path(log)
+    if path is None:
+        _memory_openings.setdefault(id(log), {})[int(index)] = opening
+        return
+    line = (json.dumps({"i": int(index), **opening}, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(receipts_path(path), flags, 0o600)
+    try:
+        os.write(fd, line)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def read_openings(journal_path: Optional[str], log: Any = None) -> Dict[int, Dict[str, Any]]:
+    """``{anchor_index: {"nonce", "settlement"}}`` from
+    ``<journal_path>.receipts`` (and, for a log without a path, from this
+    process's memory). Lines that do not parse are skipped."""
+    out: Dict[int, Dict[str, Any]] = dict(_memory_openings.get(id(log), {})) if log is not None else {}
+    if journal_path and os.path.exists(receipts_path(journal_path)):
+        with open(receipts_path(journal_path), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                    out[int(rec["i"])] = {"nonce": str(rec["nonce"]), "settlement": dict(rec["settlement"])}
+                except (ValueError, KeyError, TypeError):
+                    continue
+    return out
+
+
+def forget_receipt(log: Any, index: int, *, journal_path: Optional[str] = None) -> bool:
+    """Erase the kept settlement and nonce of the receipt at ``index``
+    (an anchor leaf cannot be forgotten, but without its opening the
+    commitment in it reveals nothing). The sidecar's old bytes are
+    overwritten with zeros before it is replaced. True if something was
+    erased."""
+    erased = _memory_openings.get(id(log), {}).pop(int(index), None) is not None
+    path = journal_path or _log_path(log)
+    if not path or not os.path.exists(receipts_path(path)):
+        return erased
+    p = receipts_path(path)
+    with open(p, "rb") as f:
+        lines = f.read().splitlines(keepends=True)
+    keep = []
+    for line in lines:
+        try:
+            if int(json.loads(line)["i"]) == int(index):
+                erased = True
+                continue
+        except (ValueError, KeyError, TypeError):
+            pass
+        keep.append(line)
+    if len(keep) != len(lines):
+        fd = os.open(p, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            os.write(fd, b"\0" * sum(len(line) for line in lines))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        write_private(p, b"".join(keep))
+    return erased
 
 
 # --------------------------------------------------------------------- bind
@@ -368,7 +508,7 @@ def bind_dossiers(dossier_a: Any, dossier_b: Any) -> Dict[str, Any]:
     return {"a": {"identity": ra}, "b": {"identity": rb}, "bound": bound, "failed": failed, "exit": code}
 
 
-def _anchor_checks(leaves: Sequence[Mapping[str, Any]], want_mandate_hash: Optional[str]) -> Dict[str, Any]:
+def _anchor_checks(leaves: Sequence[Mapping[str, Any]], want_mandate_hash: Optional[str], want_scope: Optional[str] = None) -> Dict[str, Any]:
     anchors = [l for l in leaves if l.get("leaf_type") == LEAF_ANCHOR]
     out: Dict[str, Any] = {"count": len(anchors), "proof_carried": 0, "proof_hash_ok": 0, "mandate_match": 0, "indices": [l["index"] for l in anchors]}
     for l in anchors:
@@ -380,7 +520,12 @@ def _anchor_checks(leaves: Sequence[Mapping[str, Any]], want_mandate_hash: Optio
             out["proof_hash_ok"] += 1
         if want_mandate_hash is not None:
             try:
-                if json.loads(pj).get("mandate_sha256") == want_mandate_hash:
+                proof = json.loads(pj)
+                # A receipt names the mandate by its hash, or (0.7.3+, for a
+                # salted grant) by the grant's salted scope hash.
+                if proof.get("mandate_sha256") == want_mandate_hash or (
+                    want_scope is not None and proof.get("authorization_scope_hash") == want_scope
+                ):
                     out["mandate_match"] += 1
             except (ValueError, AttributeError):
                 pass
@@ -409,7 +554,9 @@ def bind_profile_ap2(
       a unilateral widening shows up.
     * ``settlement_anchors``: ExternalAnchor leaves on each side, how
       many carry their proof, how many proofs hash to the committed
-      ``anchor_proof_hash``, and how many name this mandate.
+      ``anchor_proof_hash``, and how many name this mandate (by
+      ``mandate_sha256``, or by the salted grant's
+      ``authorization_scope_hash`` when ``nonce`` is given).
       ``require_anchors`` is ``"either"`` (default: at least one side
       anchored its settlement), ``"both"``, or ``"none"``.
     * ``ok``: all of the above, and ``exit == 0``.
@@ -443,8 +590,8 @@ def bind_profile_ap2(
     events_b = Counter((_MIRRORED_KIND.get(str(l.get("authorization_event_kind"))), l.get("authorization_scope_hash")) for l in auth_b)
     not_widened = bool(events_a) and events_a == events_b
 
-    anc_a = _anchor_checks(a["leaves"], want)
-    anc_b = _anchor_checks(b["leaves"], want)
+    anc_a = _anchor_checks(a["leaves"], want, want_scope)
+    anc_b = _anchor_checks(b["leaves"], want, want_scope)
 
     def good(c: Dict[str, Any]) -> bool:
         return c["count"] > 0 and c["proof_hash_ok"] == c["proof_carried"] == c["count"] and (want is None or c["mandate_match"] == c["count"])
@@ -479,6 +626,24 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def _disclose_settlement(rec: Dict[str, Any], leaf: Mapping[str, Any], opening: Optional[Mapping[str, Any]]) -> None:
+    """Add a receipt's settlement to its disclosure record when the kept
+    opening recomputes the commitment in the leaf's proof."""
+    if leaf.get("leaf_type") != LEAF_ANCHOR or opening is None:
+        return
+    try:
+        committed = json.loads(str(leaf.get("anchor_proof_json"))).get(SETTLEMENT_COMMITMENT)
+    except (ValueError, AttributeError):
+        return
+    if committed is None:
+        return  # a receipt from before 0.7.3: the settlement is in the proof itself
+    ok = settlement_commitment(opening["settlement"], opening["nonce"]) == committed
+    rec["settlement_verified"] = ok
+    if ok:
+        rec["settlement"] = dict(opening["settlement"])
+        rec["settlement_nonce"] = opening["nonce"]
+
+
 def dispute_export(
     log: Any,
     indices: Iterable[int],
@@ -500,17 +665,27 @@ def dispute_export(
     they come from the caller: ``payloads`` maps leaf index to the exact
     bytes appended (the adapters keep these; see ``Recorder.payloads``).
     Salts are read from ``<journal_path>.salts``; a forgotten leaf has none
-    and is disclosed as the bare leaf. Returns the manifest as a dict."""
+    and is disclosed as the bare leaf.
+
+    A receipt (0.7.3+) is disclosed with the settlement and nonce
+    :func:`record_receipt` kept (``<journal_path>.receipts``):
+    ``"settlement"``, ``"settlement_nonce"`` and ``"settlement_verified"``
+    (they recompute the proof's ``settlement_salted_sha256``). The bundle
+    holds payloads, salts and settlements: its files are written 0600.
+    Returns the manifest as a dict."""
     doc_text = dossier_json if dossier_json is not None else log.to_dossier_json()
     doc = json.loads(doc_text)
     leaves = {int(l["index"]): l for l in doc["leaves"]}
     salts = _disclose.read_salts(journal_path) if journal_path else {}
+    openings = read_openings(journal_path or _log_path(log), log)
     payloads = payloads or {}
     discl = []
     for i in sorted(set(int(i) for i in indices)):
         if i not in leaves:
             raise IndexError(f"leaf {i} is not in the dossier (tree size {len(leaves)})")
-        discl.append(_disclose.disclosure(leaves[i], payloads.get(i), salts.get(i)))
+        rec = _disclose.disclosure(leaves[i], payloads.get(i), salts.get(i))
+        _disclose_settlement(rec, leaves[i], openings.get(i))
+        discl.append(rec)
 
     # The bundle holds payloads and salts: the directory is created 0700
     # and every file is written 0600, through a fresh temporary name (a

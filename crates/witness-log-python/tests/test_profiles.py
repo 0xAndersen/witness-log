@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 
 import pytest
 
@@ -119,8 +120,82 @@ def test_record_receipt_proof_hashes_to_anchor_proof_hash(tmp_path):
     proof = json.loads(leaf["anchor_proof_json"])
     assert proof["chain_id"] == "eip155:8453" and proof["tx_ref"] == "0xabc" and proof["profile"] == "ap2"
     assert proof["mandate_sha256"] == ap2.mandate_hash(MANDATE)
-    assert proof["settlement"] == SETTLEMENT
+    assert "settlement" not in proof  # committed, not carried (0.7.3)
+    opening = ap2.read_openings(b.path())[i]
+    assert opening["settlement"] == SETTLEMENT
+    assert proof[ap2.SETTLEMENT_COMMITMENT] == ap2.settlement_commitment(SETTLEMENT, opening["nonce"])
     _verified(b)
+
+
+CARD_SETTLEMENT = {"status": "captured", "card_last4": "4242", "cardholder": "Erika Mustermann", "amount": {"currency": "EUR", "value": 99.5}}
+
+
+def test_a_receipt_keeps_the_settlement_out_of_every_dossier(tmp_path):
+    """Through 0.7.2 the whole settlement went into the anchor proof: in
+    cleartext in every exported dossier, and an anchor cannot be forgotten.
+    Now the proof commits to it under a random nonce; the settlement and
+    nonce are kept 0600 next to the journal and go only into a dispute
+    bundle."""
+    a, b, A, B = _pair(tmp_path)
+    i = ap2.record_receipt(b, CARD_SETTLEMENT, chain_id="offchain:card", tx_ref="auth_1", anchor_url=URL, mandate=MANDATE)
+    b.sync()
+    dossier = b.to_dossier_json()
+    for secret in ("4242", "Mustermann", "card_last4", "99.5"):
+        assert secret not in dossier
+    side = tmp_path / "merchant.jsonl.receipts"
+    assert stat.S_IMODE(os.stat(side).st_mode) == 0o600
+    # Low entropy does not help a guesser: the nonce is not in the dossier.
+    proof = json.loads(json.loads(b.leaf_json(i))["anchor_proof_json"])
+    assert proof[ap2.SETTLEMENT_COMMITMENT] != hashlib.sha256(wl.canonical_json(CARD_SETTLEMENT)).hexdigest()
+
+    out = tmp_path / "bundle"
+    ap2.dispute_export(b, [i], str(out), journal_path=b.path())
+    rec = json.loads((out / "disclosures.json").read_text())[0]
+    assert rec["settlement"] == CARD_SETTLEMENT and rec["settlement_verified"] is True
+    assert ap2.settlement_commitment(rec["settlement"], rec["settlement_nonce"]) == proof[ap2.SETTLEMENT_COMMITMENT]
+    assert stat.S_IMODE(os.stat(out / "disclosures.json").st_mode) == 0o600
+
+    # The opening can be erased (GDPR); the anchor stays, and verifies.
+    assert ap2.forget_receipt(b, i) is True and ap2.forget_receipt(b, i) is False
+    assert b"4242" not in side.read_bytes()
+    ap2.dispute_export(b, [i], str(tmp_path / "after"), journal_path=b.path())
+    rec = json.loads((tmp_path / "after" / "disclosures.json").read_text())[0]
+    assert "settlement" not in rec and "settlement_verified" not in rec
+    _verified(b)
+
+
+def test_a_salted_grant_stays_salted_in_the_receipt(tmp_path):
+    """mandate= used to embed the unsalted mandate_sha256 in the receipt,
+    undoing record_grant(salted=True). With the grant's nonce the receipt
+    names the salted reference instead."""
+    a, b, A, B = _pair(tmp_path)
+    ap2.record_grant(a, MANDATE, counterparty=B, salted=True, nonce="n-123")
+    ap2.record_grant(b, MANDATE, counterparty=A, scope="granted_to_me", salted=True, nonce="n-123")
+    i = ap2.record_receipt(b, SETTLEMENT, chain_id="offchain:card", tx_ref="auth_2", anchor_url=URL, mandate=MANDATE, nonce="n-123")
+    proof = json.loads(json.loads(b.leaf_json(i))["anchor_proof_json"])
+    assert "mandate_sha256" not in proof
+    assert ap2.mandate_hash(MANDATE) not in _verified(a) + _verified(b)
+    rep = ap2.bind_profile_ap2(_verified(a), _verified(b), mandate=MANDATE, nonce="n-123")
+    assert rep["ap2"]["ok"] and rep["ap2"]["settlement_anchors"]["b"]["mandate_match"] == 1
+    assert not ap2.bind_profile_ap2(_verified(a), _verified(b), mandate=MANDATE)["ap2"]["ok"]  # the nonce is needed
+    rep = x402.bind(_verified(a), _verified(b), mandate=MANDATE, nonce="n-123")
+    assert rep["ap2"]["ok"]
+
+
+def test_receipts_from_before_0_7_3_still_verify_bind_and_export(tmp_path):
+    """The old proof carried the settlement itself; the leaf commits to the
+    proof text, so it verifies and binds as before."""
+    a, b, A, B = _pair(tmp_path)
+    ap2.record_grant(a, MANDATE, counterparty=B)
+    ap2.record_grant(b, MANDATE, counterparty=A, scope="granted_to_me")
+    old = _jcs.dumps({"profile": "ap2", "chain_id": "offchain:card", "tx_ref": "auth_example_77", "settlement": SETTLEMENT,
+                     "mandate_sha256": ap2.mandate_hash(MANDATE)})
+    i = b.append_external_anchor(URL, old)
+    rep = ap2.bind_profile_ap2(_verified(a), _verified(b), mandate=MANDATE)
+    assert rep["ap2"]["ok"] and rep["ap2"]["settlement_anchors"]["b"]["mandate_match"] == 1
+    ap2.dispute_export(b, [i], str(tmp_path / "bundle"), journal_path=b.path())
+    rec = json.loads((tmp_path / "bundle" / "disclosures.json").read_text())[0]
+    assert json.loads(rec["leaf"]["anchor_proof_json"])["settlement"] == SETTLEMENT and "settlement_verified" not in rec
 
 
 @pytest.mark.parametrize(
