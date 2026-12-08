@@ -145,7 +145,13 @@ class Hookd:
             leaf = req.get("leaf", "intent")
             if leaf not in ("intent", "result", "memory"):
                 return {"ok": False, "error": f'leaf must be "intent", "result" or "memory", got {leaf!r}'}
-            payload = canonical_json(req.get("payload"))
+            try:
+                # Strict: a NaN would be committed as the string "nan", the
+                # same bytes as that string. witness-log-hook sends such an
+                # event as its raw text instead (hook.exact_payload).
+                payload = canonical_json(req.get("payload"), strict=True)
+            except (ValueError, TypeError) as e:
+                return {"ok": False, "error": f"payload has no exact canonical JSON form: {e}"}
             with self._lock:
                 idx = getattr(self.log, f"append_{leaf}")(payload)
                 self.log.sync()
@@ -292,7 +298,7 @@ class Hookd:
                             if not isinstance(req, dict):
                                 raise ValueError("request must be a JSON object")
                             reply = self.handle(req)
-                        except (ValueError, OSError) as e:
+                        except (ValueError, OSError, RecursionError) as e:
                             reply = {"ok": False, "error": f"{type(e).__name__}: {e}"}
                     conn.sendall(json.dumps(reply).encode() + b"\n")
                     if self._stop.is_set():

@@ -357,7 +357,12 @@ def _open_existing(p: Path) -> wl.JournaledLog:
 
 
 def _payload_bytes(value: Any) -> bytes:
-    data = wl.canonical_json(value)
+    # Strict: a NaN would be committed as the string "nan", the same bytes
+    # as that string; the caller gets the reason and can send a string.
+    try:
+        data = wl.canonical_json(value, strict=True)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"payload has no exact canonical JSON (RFC 8785) form: {e}") from e
     if len(data) > MAX_PAYLOAD_BYTES:
         raise ValueError(
             f"payload is {len(data)} bytes; the limit is {MAX_PAYLOAD_BYTES}. "

@@ -289,6 +289,55 @@ def test_canonical_json_never_raises_and_is_valid_json():
     assert wl.canonical_json({1: "x", "1": "y"}) == b'{"1":"y"}'
 
 
+def _nested(n, leaf):
+    v = leaf
+    for i in range(n):
+        v = [v] if i % 2 else {"k": v}
+    return v
+
+
+def test_deep_payloads_never_share_a_commitment(tmp_path):
+    """Through 0.7.2 nesting below 200 levels became the string
+    "<too deep>": two different 260-deep payloads had the same bytes, the
+    same payload hash and the same args_sha256 in the MCP proxy."""
+    a, b = _nested(260, 1), _nested(260, 2)
+    ja, jb = wl.canonical_json(a), wl.canonical_json(b)
+    assert ja != jb and json.loads(ja) == a and json.loads(jb) == b
+    assert hashlib.sha256(ja).digest() != hashlib.sha256(jb).digest()
+    log = wl.open(str(tmp_path / "deep.jsonl"))
+    for v in (a, b):
+        log.append_intent(wl.canonical_json({"args": v}))
+    leaves = json.loads(log.leaves_json())
+    assert leaves[0]["payload_hash"] != leaves[1]["payload_hash"]
+    assert wl.verify_disclosure(leaves[1], wl.canonical_json({"args": b}), log.disclose(1)["salt"])
+    assert not wl.verify_disclosure(leaves[1], wl.canonical_json({"args": a}), log.disclose(1)["salt"])
+    # No recursion limit either: the encoder keeps its own stack.
+    very = _nested(50_000, "x")
+    assert wl.canonical_json(very).count(b"[") == 25_000
+    log.close()
+
+
+def test_strict_canonical_json_refuses_what_it_cannot_encode_exactly():
+    cyc: list = []
+    cyc.append(cyc)
+    for bad, err in [
+        (float("nan"), ValueError),
+        ({"k": [1, float("-inf")]}, ValueError),
+        (cyc, ValueError),
+        (10**400, ValueError),
+        ({1: "x"}, TypeError),
+        ({"k": object()}, TypeError),
+        (_nested(300, float("nan")), ValueError),
+    ]:
+        with pytest.raises(err):
+            wl.canonical_json(bad, strict=True)
+    # What the default mode substitutes is the same bytes as the substitute
+    # itself: exactly what strict mode exists to refuse.
+    assert wl.canonical_json(float("nan")) == wl.canonical_json("nan")
+    v = {"é": [1.0, 2**60, -0.0, 1e21, "\ud800", None, True], "a": _nested(250, {"b": 1.5})}
+    assert wl.canonical_json(v, strict=True) == wl.canonical_json(v)
+
+
 def test_sorted_json_is_the_pre_0_4_0_encoding():
     v = {"z": "€", "a": [1.0, 1e-7, 10**20], "m": {"k": None}}
     assert wl.sorted_json(v) == json.dumps(v, sort_keys=True, separators=(",", ":")).encode()
@@ -463,7 +512,7 @@ def test_canonical_json_fast_path_matches_the_full_encoder():
 
     def full(v):
         out = []
-        _jcs(v, out, set(), 0)
+        _jcs(v, out, False)
         return "".join(out).encode("utf-8")
 
     cases = [

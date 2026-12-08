@@ -610,3 +610,89 @@ def test_cli_argument_errors():
         text=True,
     )
     assert r.returncode == 2 and "--directory" in r.stderr
+
+
+# --- what the hashes commit to (L3) -------------------------------------------------
+#
+# Through 0.7.2 canonical_json replaced nesting below 200 levels with
+# "<too deep>" and NaN with "nan", so args_sha256 / result_sha256 did not
+# commit to the content below that depth: two different calls hashed equal.
+
+
+def _offline_proxy(tmp_path):
+    from witness_log import mcp_proxy
+
+    p = mcp_proxy.Proxy([sys.executable, "-c", "pass"], str(tmp_path / "p.jsonl"), "fake")
+    sent = []
+    p._send_child = sent.append  # type: ignore[method-assign]
+    p._send_call = lambda key, raw: sent.append(raw)  # type: ignore[method-assign]
+    return p, sent
+
+
+def _payload_of(log, i, expected):
+    leaf = json.loads(log.leaf_json(i))
+    return wl.verify_disclosure(leaf, expected, log.disclose(i)["salt"])
+
+
+def _deep(n, leaf):
+    v = leaf
+    for _ in range(n):
+        v = {"k": v}
+    return v
+
+
+def test_deep_arguments_are_committed_below_200_levels(tmp_path):
+    p, sent = _offline_proxy(tmp_path)
+    try:
+        for i, x in enumerate((1, 2)):
+            line = json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "echo", "arguments": _deep(260, x)}})
+            p._handle_client(line.encode() + b"\n")
+        assert len(sent) == 2
+        hashes = [hashlib.sha256(wl.canonical_json(_deep(260, x), strict=True)).hexdigest() for x in (1, 2)]
+        assert hashes[0] != hashes[1]
+        for i in (0, 1):
+            want = wl.canonical_json({"profile": PROFILE, "server": "fake", "tool": "echo", "args_sha256": hashes[i]})
+            assert _payload_of(p.log, i, want)
+    finally:
+        p.log.close()
+
+
+def test_nan_arguments_also_bind_the_raw_message(tmp_path):
+    from witness_log.mcp_proxy import _hashed
+
+    p, _ = _offline_proxy(tmp_path)
+    try:
+        lines = [
+            b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"x":NaN}}}\n',
+            b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"x":"nan"}}}\n',
+        ]
+        for line in lines:
+            p._handle_client(line)
+        nan_fields = _hashed("args_sha256", {"x": float("nan")}, lines[0])
+        assert nan_fields["message_sha256"] == hashlib.sha256(lines[0].rstrip(b"\n")).hexdigest() and "inexact" in nan_fields
+        assert _payload_of(p.log, 0, wl.canonical_json({"profile": PROFILE, "server": "fake", "tool": "echo", **nan_fields}))
+        plain = {"args_sha256": hashlib.sha256(b'{"x":"nan"}').hexdigest()}
+        assert _payload_of(p.log, 1, wl.canonical_json({"profile": PROFILE, "server": "fake", "tool": "echo", **plain}))
+        assert nan_fields["args_sha256"] == plain["args_sha256"]  # what the lossy hash alone could not tell apart
+    finally:
+        p.log.close()
+
+
+def test_a_message_too_deep_to_parse_is_recorded_and_forwarded(tmp_path):
+    p, sent = _offline_proxy(tmp_path)
+    try:
+        line = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":' + b"[" * 100_000 + b"]" * 100_000 + b"}}\n"
+        p._handle_client(line)
+        assert sent == [line]
+        want = wl.canonical_json(
+            {
+                "profile": PROFILE,
+                "server": "fake",
+                "tool": None,
+                "inexact": "message nested too deeply to parse",
+                "message_sha256": hashlib.sha256(line.rstrip(b"\n")).hexdigest(),
+            }
+        )
+        assert p.log.tree_size() == 1 and _payload_of(p.log, 0, want)
+    finally:
+        p.log.close()

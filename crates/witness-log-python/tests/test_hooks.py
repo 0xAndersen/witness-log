@@ -108,6 +108,37 @@ def test_round_trip_over_socket(daemon, tmp_path):
         assert oct(os.stat(daemon.socket_path).st_mode & 0o777) == "0o600"
 
 
+def _committed(daemon, i, payload):
+    leaf = json.loads(daemon.log.leaf_json(i))
+    return wl.verify_disclosure(leaf, wl.canonical_json(payload, strict=True), daemon.log.disclose(i)["salt"])
+
+
+def test_events_canonical_json_cannot_hold_exactly_are_committed_as_raw_text(daemon):
+    """NaN (which Python's json accepts) used to become the string "nan" and
+    nesting below 200 levels "<too deep>": the leaf did not commit to the
+    event. Now such an event is recorded as its raw text; ordinary events
+    are unchanged."""
+    events = [
+        '{"tool": "t", "args": {"x": NaN}}',
+        '{"tool": "t", "args": {"x": "nan"}}',
+        '{"tool": "t", "args": ' + "[" * 450 + "1" + "]" * 450 + "}",
+        '{"tool": "t", "args": ' + "[" * 450 + "2" + "]" * 450 + "}",
+        '{"tool": "t", "args": ' + "[" * 100_000 + "]" * 100_000 + "}",  # too deep for json.loads
+    ]
+    for raw in events:
+        assert hook.main(["--socket", daemon.socket_path, "--strict"], stdin=io.StringIO(raw)) == 0
+    assert daemon.log.tree_size() == len(events)
+    nan = {"profile": hook.PROFILE_GENERIC, "inexact": "nan has no JSON (RFC 8785) form", "event_raw": events[0]}
+    assert _committed(daemon, 0, nan)
+    assert _committed(daemon, 1, {"profile": hook.PROFILE_GENERIC, "tool": "t", "args": {"x": "nan"}})
+    for i in (2, 3):
+        assert _committed(daemon, i, hook.raw_payload(events[i], "nested more than 400 levels deep"))
+    assert _committed(daemon, 4, hook.raw_payload(events[4], "nested too deeply to parse"))
+    # The daemon itself refuses what has no exact form, rather than guess.
+    r = hook.request(daemon.socket_path, {"op": "append", "leaf": "intent", "payload": {"x": float("nan")}})
+    assert r["ok"] is False and "exact canonical JSON" in r["error"]
+
+
 def test_parallel_hooks_all_land(daemon):
     def one(i):
         ev = {"tool": "t", "args": {"i": i}}

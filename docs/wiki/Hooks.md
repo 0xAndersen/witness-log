@@ -79,7 +79,11 @@ result with it; `"kind"` in the event or `--kind` overrides). Events that
 carry `tool_name`/`tool_input` (and `tool_response` or `output`) without a
 `hook_event_name` are read the generic way. Anything else is recorded
 whole as a memory leaf under `{"profile": "hook.generic v1", "event":
-...}`, so an unexpected shape is still on the record.
+...}`, so an unexpected shape is still on the record. An event canonical
+JSON cannot hold exactly (`NaN` or `Infinity`, which Python's `json`
+accepts, or nesting deeper than 400 levels) is recorded as `{"profile",
+"inexact": <why>, "event_raw": <the text read from stdin>}`, which binds
+the exact input.
 
 Payloads are RFC 8785 canonical JSON, salted per leaf: `log.forget(i)`
 erases one, `log.disclose(i)` reveals one to an auditor, and the daemon's

@@ -120,7 +120,7 @@ def sorted_json(value: Any) -> bytes:
     return out.encode("utf-8")
 
 
-def canonical_json(value: Any) -> bytes:
+def canonical_json(value: Any, *, strict: bool = False) -> bytes:
     """RFC 8785 (JSON Canonicalization Scheme) bytes for a payload: object
     keys sorted by UTF-16 code units, no whitespace, numbers in ECMAScript
     ``Number::toString`` form (``10.0`` -> ``10``, ``1e21`` -> ``1e+21``,
@@ -132,13 +132,27 @@ def canonical_json(value: Any) -> bytes:
     the same bytes for the same JSON value, which is what lets a verifier
     recompute a disclosed payload's hash.
 
-    Never raises. Values ``json`` cannot encode become encodable the way
-    0.3.6 did: non-string keys become strings (``1`` -> ``"1"``), a cycle
-    becomes ``"<cycle>"``, NaN and infinities become the strings ``"nan"``,
-    ``"inf"``, ``"-inf"`` (JCS has no spelling for them), other objects
-    become ``repr(obj)``. Python integers outside IEEE 754 double range
-    become ``repr`` strings too; integers above 2**53 are formatted as the
-    nearest double, as RFC 8785 requires of every number.
+    Any depth is encoded exactly. Through 0.7.2 a container nested more
+    than 200 levels deep was replaced by the string ``"<too deep>"``, so two
+    payloads that differed only below that depth had the same bytes and the
+    same hash.
+
+    By default this never raises: values JSON has no form for are made
+    encodable the way 0.3.6 did, so a ``step`` over arbitrary Python
+    objects always gets its leaf. Non-string keys become strings (``1`` ->
+    ``"1"``), a cycle becomes ``"<cycle>"``, NaN and infinities become the
+    strings ``"nan"``, ``"inf"``, ``"-inf"`` (JCS has no spelling for
+    them), other objects become ``repr(obj)``, and Python integers outside
+    IEEE 754 double range become ``repr`` strings. Such a substitute is a
+    string, and the same string given as itself encodes the same: the
+    bytes then do not tell the two apart. ``strict=True`` refuses every
+    such value instead (``ValueError`` for NaN, infinities, cycles and
+    out-of-range integers; ``TypeError`` for non-string keys and objects
+    that are not JSON), so equal bytes always mean equal JSON values; the
+    hook, the MCP proxy and the MCP server use it and, where they must not
+    fail, commit to the raw input instead. Integers above 2**53 are
+    formatted as the nearest double in both modes, as RFC 8785 requires of
+    every number.
 
     Before 0.4.0 this function was :func:`sorted_json`; payloads written
     by older releases hash under that encoding."""
@@ -154,8 +168,8 @@ def canonical_json(value: Any) -> bytes:
             ).encode("utf-8")
         except UnicodeEncodeError:
             pass  # a lone surrogate in a string; the full encoder escapes it
-    out: list = []
-    _jcs(value, out, set(), 0)
+    out: List[str] = []
+    _jcs(value, out, strict)
     return "".join(out).encode("utf-8")
 
 
@@ -187,52 +201,80 @@ def _plain_json(v: Any, depth: int) -> bool:
     return False
 
 
-def _jcs(v: Any, out: list, seen: set, depth: int) -> None:
-    if v is None:
-        out.append("null")
-    elif v is True:
-        out.append("true")
-    elif v is False:
-        out.append("false")
-    elif isinstance(v, str):
-        out.append(_jcs_string(v))
-    elif isinstance(v, bool):  # pragma: no cover - handled above; bool subclasses
-        out.append("true" if v else "false")
-    elif isinstance(v, int):
-        out.append(_jcs_int(v))
-    elif isinstance(v, float):
-        out.append(_jcs_float(v))
-    elif isinstance(v, (dict, list, tuple)):
-        if depth > 200:
-            out.append('"<too deep>"')
-            return
-        if id(v) in seen:
-            out.append('"<cycle>"')
-            return
-        seen = seen | {id(v)}
-        if isinstance(v, dict):
-            items: Dict[str, Any] = {}
-            for k, val in v.items():
-                items[_json_key(k)] = val
-            out.append("{")
-            first = True
-            for k in sorted(items, key=lambda s: s.encode("utf-16-be", "surrogatepass")):
-                if not first:
-                    out.append(",")
-                first = False
-                out.append(_jcs_string(k))
-                out.append(":")
-                _jcs(items[k], out, seen, depth + 1)
-            out.append("}")
+class _Emit:
+    """Text :func:`_jcs` writes when it pops this off its work stack; a
+    closing bracket also ends its container's place on the current path."""
+
+    __slots__ = ("closes", "text")
+
+    def __init__(self, text: str, closes: Optional[int] = None) -> None:
+        self.text = text
+        self.closes = closes
+
+
+def _jcs(value: Any, out: List[str], strict: bool) -> None:
+    """Append the JCS text of ``value`` to ``out``. Iterative (an explicit
+    stack, not recursion), so the depth it can encode is bounded by memory,
+    not by Python's recursion limit."""
+    on_path: set = set()  # ids of the containers being encoded: a repeat is a cycle
+    todo: List[Any] = [value]
+    while todo:
+        v = todo.pop()
+        if type(v) is _Emit:
+            out.append(v.text)
+            if v.closes is not None:
+                on_path.discard(v.closes)
+        elif v is None:
+            out.append("null")
+        elif v is True:
+            out.append("true")
+        elif v is False:
+            out.append("false")
+        elif isinstance(v, str):
+            out.append(_jcs_string(v))
+        elif isinstance(v, bool):  # pragma: no cover - handled above; bool subclasses
+            out.append("true" if v else "false")
+        elif isinstance(v, int):
+            out.append(_jcs_int(v, strict))
+        elif isinstance(v, float):
+            out.append(_jcs_float(v, strict))
+        elif isinstance(v, (dict, list, tuple)):
+            ident = id(v)
+            if ident in on_path:
+                if strict:
+                    raise ValueError("a container contains itself (a cycle); JSON has no form for it")
+                out.append('"<cycle>"')
+                continue
+            on_path.add(ident)
+            if isinstance(v, dict):
+                _push_object(v, ident, out, todo, strict)
+            else:
+                out.append("[")
+                todo.append(_Emit("]", ident))
+                for i in range(len(v) - 1, -1, -1):
+                    todo.append(v[i])
+                    if i:
+                        todo.append(_Emit(","))
         else:
-            out.append("[")
-            for i, item in enumerate(v):
-                if i:
-                    out.append(",")
-                _jcs(item, out, seen, depth + 1)
-            out.append("]")
-    else:
-        out.append(_jcs_string(repr(v)))
+            if strict:
+                raise TypeError(f"not a JSON value: {type(v).__name__}")
+            out.append(_jcs_string(repr(v)))
+
+
+def _push_object(v: Dict[Any, Any], ident: int, out: List[str], todo: List[Any], strict: bool) -> None:
+    """Open a JSON object and push its members, in JCS key order, so they
+    pop in that order."""
+    items: Dict[str, Any] = {}
+    for k, val in v.items():
+        if strict and not isinstance(k, str):
+            raise TypeError(f"JSON object keys are strings, got {type(k).__name__} {k!r}")
+        items[_json_key(k)] = val
+    keys = sorted(items, key=lambda s: s.encode("utf-16-be", "surrogatepass"))
+    out.append("{")
+    todo.append(_Emit("}", ident))
+    for i in range(len(keys) - 1, -1, -1):
+        todo.append(items[keys[i]])
+        todo.append(_Emit(("," if i else "") + _jcs_string(keys[i]) + ":"))
 
 
 def _jcs_string(s: str) -> str:
@@ -247,19 +289,24 @@ def _jcs_string(s: str) -> str:
     return json.dumps(s, ensure_ascii=False)
 
 
-def _jcs_int(n: int) -> str:
+def _jcs_int(n: int, strict: bool = False) -> str:
     if -(2**53) <= n <= 2**53:
         return str(int(n))
     try:
-        return _jcs_float(float(n))
+        return _jcs_float(float(n), strict)
     except OverflowError:
+        if strict:
+            raise ValueError("an integer outside the range of an IEEE 754 double has no RFC 8785 form") from None
         return _jcs_string(repr(n))
 
 
-def _jcs_float(f: float) -> str:
+def _jcs_float(f: float, strict: bool = False) -> str:
     """ECMAScript ``Number::toString`` for a finite double; non-finite
-    values become their ``repr`` as a string (``"nan"``, ``"inf"``)."""
+    values become their ``repr`` as a string (``"nan"``, ``"inf"``), or
+    with ``strict`` raise ``ValueError``."""
     if math.isnan(f) or math.isinf(f):
+        if strict:
+            raise ValueError(f"{f!r} has no JSON (RFC 8785) form")
         return _jcs_string(repr(f))
     if f == 0:
         return "0"

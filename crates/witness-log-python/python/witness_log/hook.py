@@ -38,6 +38,11 @@ Event shapes, in the order they are tried:
 * Anything else is recorded whole as a memory leaf under
   ``{"profile": "hook.generic v1", "event": <the object>}``, so an
   unexpected shape is still on the record.
+* An event canonical JSON cannot commit to exactly (``NaN`` or
+  ``Infinity``, which Python's ``json`` accepts, or nesting deeper than
+  :data:`MAX_DEPTH`) is recorded as ``{"profile", "inexact": <why>,
+  "event_raw": <the text read from stdin>}``, so the leaf still binds the
+  exact input.
 
 Payloads are committed as RFC 8785 canonical JSON and salted per leaf;
 ``log.disclose(i)`` on the journal reveals one, ``log.forget(i)`` erases
@@ -57,6 +62,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import canonical_json
 from ._fs import safe_cwd
 from .hookd import check_private_dir, default_socket_path, fallback_socket_dir
 
@@ -99,6 +105,46 @@ def normalize(event: Any, kind: Optional[str] = None) -> Tuple[str, Dict[str, An
             leaf = event["kind"]
         return kind or leaf, payload
     return kind or "memory", {"profile": PROFILE_GENERIC, "event": event}
+
+
+#: Deeper payloads are not sent to the daemon as structure (``json`` recurses
+#: once per level on both ends); the raw event text is committed instead.
+MAX_DEPTH = 400
+
+
+def raw_payload(raw: str, reason: str, profile: str = PROFILE_GENERIC) -> Dict[str, Any]:
+    """The payload for an event whose structure cannot be committed
+    exactly: ``{"profile", "inexact": <why>, "event_raw": <the text read
+    from stdin>}``. A string is encoded exactly, so the leaf binds the
+    exact input."""
+    return {"profile": profile, "inexact": reason, "event_raw": raw}
+
+
+def exact_payload(payload: Dict[str, Any], raw: str) -> Dict[str, Any]:
+    """``payload`` when canonical JSON commits to it exactly, else
+    :func:`raw_payload`. Python's ``json`` accepts ``NaN`` and
+    ``Infinity``, which canonical JSON can only write as strings (then
+    indistinguishable from the strings ``"nan"``, ``"inf"``), and very
+    deep nesting cannot travel to the daemon; the hook never fails the host
+    over either, so it records the raw text instead."""
+    if _depth(payload) > MAX_DEPTH:
+        return raw_payload(raw, f"nested more than {MAX_DEPTH} levels deep", payload.get("profile", PROFILE_GENERIC))
+    try:
+        canonical_json(payload, strict=True)
+    except (ValueError, TypeError) as e:
+        return raw_payload(raw, str(e), payload.get("profile", PROFILE_GENERIC))
+    return payload
+
+
+def _depth(value: Any) -> int:
+    """How deeply ``value``'s lists and objects nest (iteratively)."""
+    deepest, todo = 0, [(value, 1)]
+    while todo:
+        v, d = todo.pop()
+        if isinstance(v, (dict, list)):
+            deepest = max(deepest, d)
+            todo.extend((x, d + 1) for x in (v.values() if isinstance(v, dict) else v))
+    return deepest
 
 
 def peer_uid(s: socket.socket) -> Optional[int]:
@@ -304,8 +350,13 @@ def main(argv: Optional[List[str]] = None, stdin: Any = None, stdout: Any = None
     src = stdin if stdin is not None else sys.stdin
     try:
         raw = src.read()
-        event = json.loads(raw) if raw.strip() else {}
-        leaf, payload = normalize(event, a.kind)
+        try:
+            event = json.loads(raw) if raw.strip() else {}
+        except RecursionError:
+            leaf, payload = a.kind or "memory", raw_payload(raw, "nested too deeply to parse")
+        else:
+            leaf, payload = normalize(event, a.kind)
+            payload = exact_payload(payload, raw)
         check_socket_dir(socket_path)
         if a.autostart:
             ensure_daemon(socket_path, a.journal, directory=a.directory, submit_every=a.submit_every)
