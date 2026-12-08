@@ -83,7 +83,7 @@ async def test_every_tool_over_stdio(tmp_path):
         args=[str(SERVER)],
         # The test's witnesses are on 127.0.0.1, which a directory passed in a
         # tool call may only name when the operator allows it.
-        env={"WITNESS_LOG_HOME": str(home), "WITNESS_LOG_ALLOW_PRIVATE_WITNESSES": "1"},
+        env={"WITNESS_LOG_HOME": str(home), "WITNESS_LOG_ALLOW_PRIVATE_WITNESSES": "1", "WITNESS_LOG_ALLOW_CALLER_DIRECTORIES": "1"},
     )
     witnesses = [_start_witness(i) for i in range(3)]
     directory = {"witnesses": [e for _, e in witnesses]}

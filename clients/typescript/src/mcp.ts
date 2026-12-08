@@ -165,9 +165,17 @@ export class WitnessLogMCP {
     return out;
   }
 
-  /** Get the current head cosigned by witnesses from `directory`. */
-  async submit(directory: Record<string, unknown>, opts: { maxWitnesses?: number; minWitnesses?: number } = {}) {
-    const args: Record<string, unknown> = { directory };
+  /**
+   * Get the current head cosigned by witnesses. Without `directory` the
+   * server uses the operator's (`WITNESS_LOG_TRUSTED_DIRECTORY`, else
+   * `$WITNESS_LOG_HOME/witnesses.json`). Passing `directory` needs the
+   * server started with `env: { WITNESS_LOG_ALLOW_CALLER_DIRECTORIES: "1" }`
+   * (since 0.7.3): a directory in a tool call chooses which hosts the
+   * server contacts.
+   */
+  async submit(directory?: Record<string, unknown>, opts: { maxWitnesses?: number; minWitnesses?: number } = {}) {
+    const args: Record<string, unknown> = {};
+    if (directory !== undefined) args.directory = directory;
     if (opts.maxWitnesses !== undefined) args.max_witnesses = opts.maxWitnesses;
     if (opts.minWitnesses !== undefined) args.min_witnesses = opts.minWitnesses;
     const r = await this.tool("submit_to_witnesses", args);

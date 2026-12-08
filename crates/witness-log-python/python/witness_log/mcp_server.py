@@ -60,6 +60,32 @@ an attacker chose. Every verdict the tools return carries
 ``"caller"`` (passed in the tool call: worth no more than whoever wrote
 it) or ``null`` (no directory: the verdict cannot be ``witnessed``).
 
+Caller directories and the network: ``submit_to_witnesses`` POSTs to the
+URLs in its directory, so a directory passed in the tool call would let a
+prompt-injected model choose hosts the server contacts (and resolves: a
+DNS lookup alone can carry data out). It is refused, before any lookup,
+unless the operator sets ``WITNESS_LOG_ALLOW_CALLER_DIRECTORIES=1`` (or
+``--allow-caller-directories``); then the address rules below apply.
+``verify_chain_integrity``'s ``trusted_directory`` contacts nothing and
+needs no switch.
+
+Sessions: a session id is only a directory name under
+``$WITNESS_LOG_HOME``, and any caller may name any of them. When several
+agents share one ``WITNESS_LOG_HOME``, give each agent its own server and
+pin the sessions it serves with ``WITNESS_LOG_MCP_SESSIONS=a,b`` (or
+``--session a --session b``): any other session id is refused, so a
+prompt-injected model cannot append under another agent's identity or
+erase another session's salts. This is the recommended setting for a
+shared home. Without it every session under the home is served. A session
+id never names one of the server's own files (``witnesses.json``) or
+anything in the home that is not a session directory (a file, a symlink).
+A journal is locked by the process that opened it, so a second server
+process cannot open, append to or redact a session another live process
+holds. ``redact_audit_entry`` only acts on a session this server process
+opened with ``initialize_witness_chain``, so erasure is never the first
+thing a call does to a session; operators can always erase with
+``witness_log.open(<journal>).forget(i)``.
+
 Each journal is opened once per server process, on first use, and kept
 open: a tool call costs an append and an fsync, not a resume (a resume
 mints a new session key and appends a key binding, about 1.4 ms).
@@ -74,9 +100,10 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
-from typing import Any, Callable, Dict, Literal, Optional, Union
+from typing import Any, Callable, Dict, Iterable, Literal, Optional, Union
 
 import witness_log as wl
 
@@ -99,6 +126,12 @@ DEFAULT_THRESHOLD = 0.66
 WITNESS_TIMEOUT_S = 10
 TRUSTED_DIRECTORY_ENV = "WITNESS_LOG_TRUSTED_DIRECTORY"
 SUBJECT_ORG_ENV = "WITNESS_LOG_SUBJECT_ORG"
+SESSIONS_ENV = "WITNESS_LOG_MCP_SESSIONS"
+CALLER_DIRECTORIES_ENV = "WITNESS_LOG_ALLOW_CALLER_DIRECTORIES"
+#: Names in $WITNESS_LOG_HOME that are the server's own files, never a
+#: session: through 0.7.2 session_id="witnesses.json" created a directory
+#: over the operator's default witness directory file.
+RESERVED_NAMES = frozenset({"witnesses.json"})
 
 server = _Server(
     name="witness-log",
@@ -246,6 +279,51 @@ def _subject_org(given: Optional[str]) -> "tuple[Optional[str], Optional[str]]":
         return given, "caller"
     return None, None
 
+# The session ids this server serves (WITNESS_LOG_MCP_SESSIONS or
+# --session); None serves every session under $WITNESS_LOG_HOME.
+_served: Dict[str, Any] = {"loaded": False, "ids": None}
+
+
+def serve_sessions(ids: Optional[Iterable[str]]) -> None:
+    """Serve only these session ids (each entry may be comma-separated;
+    None or nothing: every session). Raises ValueError for an id no
+    session could have."""
+    pinned = set()
+    for entry in ids or ():
+        for sid in str(entry).split(","):
+            sid = sid.strip()
+            if sid:
+                _check_session_id(sid)
+                pinned.add(sid)
+    _served.update(loaded=True, ids=frozenset(pinned) if pinned else None)
+
+
+def _served_ids() -> Optional[frozenset]:
+    if not _served["loaded"]:
+        env = os.environ.get(SESSIONS_ENV)
+        serve_sessions([env] if env else None)
+    return _served["ids"]
+
+
+# Whether a directory passed to submit_to_witnesses may be contacted
+# (WITNESS_LOG_ALLOW_CALLER_DIRECTORIES=1 or --allow-caller-directories).
+_caller_dirs: Dict[str, Any] = {"loaded": False, "allowed": False}
+
+
+def allow_caller_directories(allowed: bool) -> None:
+    _caller_dirs.update(loaded=True, allowed=bool(allowed))
+
+
+def _caller_directories_allowed() -> bool:
+    if not _caller_dirs["loaded"]:
+        allow_caller_directories(_env_flag(CALLER_DIRECTORIES_ENV))
+    return bool(_caller_dirs["allowed"])
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
+
+
 # One journal per session, one asyncio lock per session so concurrent
 # tool calls from a multi-agent host serialise cleanly. The Rust objects
 # are internally locked too; this lock just keeps multi-call sequences
@@ -259,6 +337,9 @@ _registry_lock = asyncio.Lock()
 # directory_source of the directory that verdict was scored against.
 _last_verdict: Dict[str, Optional[str]] = {}
 _last_source: Dict[str, Optional[str]] = {}
+# Sessions this process opened through initialize_witness_chain: the only
+# ones redact_audit_entry acts on.
+_initialised: set = set()
 
 AUTHORIZATION_KINDS = (
     "granted_by_me",
@@ -295,13 +376,38 @@ def _tool(fn: Callable[..., Any]) -> Callable[..., Any]:
     return server.tool()(wrapper)
 
 
-def _session_dir(session_id: str) -> Path:
-    if not SESSION_ID.fullmatch(session_id):
+def _check_session_id(session_id: str) -> None:
+    """The shape every session id has; raises ValueError otherwise."""
+    if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
         raise ValueError(
             "session_id must be 1-128 characters of letters, digits, '.', '_' or '-' "
             "(it names a directory; no path separators)"
         )
-    return HOME / session_id
+    # casefold: on a case-insensitive file system "Witnesses.json" is the same file.
+    if session_id.casefold() in RESERVED_NAMES:
+        raise ValueError(f"session_id {session_id!r} is reserved: it names the server's own file in $WITNESS_LOG_HOME")
+
+
+def _session_dir(session_id: str) -> Path:
+    """The session's directory, after checking that this server serves
+    the id and that the name is not something else in the home: one of the
+    server's own files, a file, or a symlink (which could point anywhere)."""
+    _check_session_id(session_id)
+    served = _served_ids()
+    if served is not None and session_id not in served:
+        raise ValueError(
+            f"session_id {session_id!r} refused: this server serves only {', '.join(sorted(served))} "
+            f"(the operator's {SESSIONS_ENV} / --session). Use your own session id; another agent's "
+            "session is not yours to write to."
+        )
+    d = HOME / session_id
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        return d
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"session_id {session_id!r} refused: {d} exists and is not a session directory")
+    return d
 
 
 def _journal_path(session_id: str) -> Path:
@@ -328,10 +434,10 @@ def _write_export(path: Path, doc: Dict[str, Any]) -> Dict[str, Any]:
 async def _get(session_id: str) -> "tuple[wl.JournaledLog, asyncio.Lock]":
     """The open log for a session, resuming it from disk if this process
     has not touched it yet. Raises if it was never initialised."""
+    p = _journal_path(session_id)  # refuses ids this server does not serve
     async with _registry_lock:
         log = _sessions.get(session_id)
         if log is None:
-            p = _journal_path(session_id)
             if not p.exists():
                 raise ValueError(f"no witness chain for session {session_id!r}; call initialize_witness_chain first")
             log = await asyncio.to_thread(_open_existing, p)
@@ -369,6 +475,16 @@ def _payload_bytes(value: Any) -> bytes:
             "Log a hash or a summary of large data, not the data itself."
         )
     return data
+
+
+def _leaf(log: wl.JournaledLog, index: int) -> Dict[str, Any]:
+    """One leaf, without serialising the whole tree: through 0.7.2
+    record_handoff and record_authorization parsed ``leaves_json()`` on
+    every call, quadratic over a session and all on the event loop."""
+    text = log.leaf_json(index)
+    if text is None:
+        raise ValueError(f"no leaf at index {index} (tree size {log.tree_size()})")
+    return json.loads(text)
 
 
 def _head(log: wl.JournaledLog) -> Dict[str, Any]:
@@ -476,6 +592,7 @@ async def initialize_witness_chain(session_id: str, metadata: Optional[Dict[str,
     async with _registry_lock:
         existing = _sessions.get(session_id)
         if existing is not None:
+            _initialised.add(session_id)
             return {**_head(existing), "resumed": True, "journal": str(p)}
         resumed = p.exists()
         if resumed:
@@ -492,6 +609,7 @@ async def initialize_witness_chain(session_id: str, metadata: Optional[Dict[str,
             await asyncio.to_thread(log.sync)
         _sessions[session_id] = log
         _locks.setdefault(session_id, asyncio.Lock())
+        _initialised.add(session_id)
     return {**_head(log), "resumed": resumed, "journal": str(p)}
 
 
@@ -620,7 +738,7 @@ async def record_handoff(
         else:
             idx = log.append_handoff_received(payload, counterparty_identity_pubkey)
         await asyncio.to_thread(log.sync)
-        leaf = json.loads(log.leaves_json())[idx]
+        leaf = _leaf(log, idx)
         return {
             "leaf_index": idx,
             "handoff_state_hash": leaf["handoff_state_hash"],
@@ -662,7 +780,7 @@ async def record_authorization(
     async with lock:
         idx = log.append_authorization_event(kind, payload, counterparty_identity_pubkey)
         await asyncio.to_thread(log.sync)
-        leaf = json.loads(log.leaves_json())[idx]
+        leaf = _leaf(log, idx)
         return {
             "leaf_index": idx,
             "authorization_scope_hash": leaf["authorization_scope_hash"],
@@ -815,6 +933,10 @@ async def redact_audit_entry(session_id: str, entry_index: int) -> Dict[str, Any
     existing leaf hash changes, so the root, every inclusion proof and
     every witness cosignature stay valid.
 
+    Acts only on a session this server process opened with
+    initialize_witness_chain (call it first; it resumes an existing
+    chain), so erasure is never the first thing a call does to a session.
+
     Returns: whether a payload was erased (False if the entry had no
     live payload or was already forgotten), the marker's index, and the
     root before and after (identical except for the appended marker).
@@ -822,6 +944,11 @@ async def redact_audit_entry(session_id: str, entry_index: int) -> Dict[str, Any
     if entry_index < 0:
         raise ValueError(f"entry_index must be >= 0, got {entry_index}")
     log, lock = await _get(session_id)
+    if session_id not in _initialised:
+        raise ValueError(
+            f"redact_audit_entry acts only on a session this server opened with initialize_witness_chain; "
+            f"call initialize_witness_chain for {session_id!r} first (redaction cannot be undone)"
+        )
     async with lock:
         before = log.tree_size()
         erased = log.forget(entry_index)
@@ -945,11 +1072,15 @@ async def submit_to_witnesses(
     or "caller".
 
     A witness is only ever sent the checkpoint, and redirects are not
-    followed. For a directory passed here ("caller"), witness hosts that
-    resolve to a link-local or cloud metadata address are refused, and so
-    are loopback and private addresses unless the operator set
-    WITNESS_LOG_ALLOW_PRIVATE_WITNESSES=1 (a local testnet); a refused
-    witness is an outcome with the reason, and nothing is sent to it.
+    followed. A directory passed here ("caller") is refused unless the
+    operator set WITNESS_LOG_ALLOW_CALLER_DIRECTORIES=1: it would choose
+    the hosts this server contacts. When allowed, witness hosts that are
+    or resolve to a link-local or cloud metadata address are refused, and
+    so are loopback and private ones unless the operator set
+    WITNESS_LOG_ALLOW_PRIVATE_WITNESSES=1 (a local testnet); so is a
+    witness the HTTP(S) proxy would carry, since the proxy resolves the
+    name itself; a refused witness is an outcome with the reason, and
+    nothing is sent to it.
 
     `split_view_unsafe` is true when the verdict is witnessed but the
     cosigning witnesses are not a strict majority of `directory`: the rest
@@ -968,10 +1099,19 @@ async def submit_to_witnesses(
     head witnesses already cosigned for this identity.
     """
     directory, source = _trust(directory, "directory")
+    if source == "caller" and not _caller_directories_allowed():
+        # Before anything is resolved or sent: a DNS lookup of a host the
+        # caller chose is already a way out.
+        raise ValueError(
+            "`directory` refused: this server does not contact witnesses named in a tool call (the operator "
+            f"has not set {CALLER_DIRECTORIES_ENV}=1 / --allow-caller-directories). Call again without "
+            "`directory` to use the operator's directory. A directory in a tool call can come from a document, "
+            "a tool result or the counterparty, and would choose which hosts this server contacts."
+        )
     subject, subject_source = _subject_org(subject_org)
     if directory is None:
         p = HOME / "witnesses.json"
-        if not p.exists():
+        if not p.is_file():
             raise ValueError(f"no directory given and {p} does not exist")
         directory, source = json.loads(p.read_text()), "default"
     if not isinstance(directory, dict) or not isinstance(directory.get("witnesses"), list) or not directory["witnesses"]:
@@ -985,8 +1125,7 @@ async def submit_to_witnesses(
     # network. The operator's directories (pinned, default) are trusted.
     guard = None
     if source == "caller":
-        allow_private = os.environ.get(ALLOW_PRIVATE_ENV, "").strip().lower() in ("1", "true", "yes")
-        guard = witness_address_guard(allow_private=allow_private)
+        guard = witness_address_guard(allow_private=_env_flag(ALLOW_PRIVATE_ENV))
     async with lock:
         r = await asyncio.to_thread(
             functools.partial(
@@ -1049,9 +1188,26 @@ def main(argv: Optional[list] = None) -> None:
         help=f"the organisation that operates this server's logs; its own witnesses never count as independent "
         f"operators, and a different subject_org in a tool call is refused (overrides ${SUBJECT_ORG_ENV})",
     )
+    ap.add_argument(
+        "--session",
+        action="append",
+        metavar="ID[,ID...]",
+        help=f"serve only these session ids (repeatable, or comma-separated); any other session_id is refused. "
+        f"Recommended when several agents share one WITNESS_LOG_HOME: one server per agent, each pinned to its "
+        f"own sessions (overrides ${SESSIONS_ENV})",
+    )
+    ap.add_argument(
+        "--allow-caller-directories",
+        action="store_true",
+        default=None,
+        help=f"let submit_to_witnesses contact the witnesses in a directory passed in the tool call "
+        f"(off by default: it would let the caller choose hosts this server contacts; also ${CALLER_DIRECTORIES_ENV}=1)",
+    )
     a = ap.parse_args(argv)
     set_subject_org(a.subject_org if a.subject_org is not None else os.environ.get(SUBJECT_ORG_ENV))
+    allow_caller_directories(a.allow_caller_directories or _env_flag(CALLER_DIRECTORIES_ENV))
     try:
+        serve_sessions(a.session if a.session else ([os.environ[SESSIONS_ENV]] if os.environ.get(SESSIONS_ENV) else None))
         pin_directory(a.trusted_directory or os.environ.get(TRUSTED_DIRECTORY_ENV) or None)
     except ValueError as e:
         # Fail at startup, not on the first verdict: an operator who meant

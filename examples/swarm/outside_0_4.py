@@ -600,7 +600,7 @@ def p_mcp_0_4(a: Agent):
     # directory passed in a tool call name them.
     params = StdioServerParameters(command=sys.executable, args=["-m", "witness_log.mcp_server"],
                                    env={**os.environ, "WITNESS_LOG_HOME": os.path.join(a.dir, "mcp-home"),
-                                        "WITNESS_LOG_ALLOW_PRIVATE_WITNESSES": "1"})
+                                        "WITNESS_LOG_ALLOW_PRIVATE_WITNESSES": "1", "WITNESS_LOG_ALLOW_CALLER_DIRECTORIES": "1"})
 
     def data(r):
         sc = getattr(r, "structured_content", None)

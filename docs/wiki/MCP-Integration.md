@@ -210,21 +210,65 @@ take over) and `journal.jsonl.witnessed.json` (the latest witnessed
 dossier). Session ids are restricted to `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`
 and never touch paths outside the home. Witness URLs must be http(s).
 
-What a witness URL may reach: `submit_to_witnesses` sends a witness the
+### One server per agent: pin its sessions
+
+A session id is only a directory name, and any caller may name any
+session under `$WITNESS_LOG_HOME`: without a pin, a prompt-injected model
+in one session can append leaves signed by another agent's identity, or
+erase another session's salts. When several agents share one
+`WITNESS_LOG_HOME`, give each agent its own server and pin the sessions it
+serves (recommended for any shared home):
+
+```json
+{"mcpServers": {"witness-log": {
+    "command": "witness-log-mcp",
+    "args": ["--session", "billing-agent"],
+    "env": {"WITNESS_LOG_HOME": "/var/lib/witness-log"}}}}
+```
+
+`--session` repeats (or takes `a,b`); `WITNESS_LOG_MCP_SESSIONS=a,b` does
+the same, and the flag wins. Any other `session_id` is refused with an
+error naming the pin. Independently of the pin (0.7.3+):
+
+- a session id never names one of the server's own files
+  (`witnesses.json`, which through 0.7.2 a `session_id` of that name
+  turned into a directory) or anything in the home that is not a session
+  directory (a file, a symlink);
+- a journal is locked by the process that opened it, so a second server
+  process cannot open, append to or redact a session another live
+  process holds (`... is locked by another process`);
+- `redact_audit_entry` acts only on a session this server process opened
+  with `initialize_witness_chain`, so erasure is never the first thing a
+  call does to a session. Erasure stays available to the agent after
+  `initialize_witness_chain`, and to operators with
+  `witness_log.open("<home>/<id>/journal.jsonl").forget(i)`.
+
+### What a witness URL may reach
+
+`submit_to_witnesses` sends a witness the
 checkpoint and nothing else, and never follows a redirect (a 3xx is a
 failed outcome for that witness: urllib used to follow a 301/302/303 with
 a GET to wherever `Location` pointed, and part of a non-200 answer went
-back to the model). For a directory passed in the call
-(`directory_source: "caller"`) the server resolves each witness host
-first and refuses it if any address is link-local (`169.254.0.0/16`,
+back to the model). A directory passed in the call
+(`directory_source: "caller"`) would let the caller choose which hosts the
+server resolves and contacts, and a DNS lookup alone can carry data out,
+so since 0.7.3 it is refused before anything is resolved unless the
+operator starts the server with `--allow-caller-directories` (or
+`WITNESS_LOG_ALLOW_CALLER_DIRECTORIES=1`). When allowed, a witness host
+that is a local name (`localhost`, `*.local`, `*.internal`, a single
+label, ...) or not a valid DNS name is refused without a lookup; the rest
+are resolved and refused if any address is link-local (`169.254.0.0/16`,
 `fe80::/10`) or a cloud metadata address, and, unless the operator set
 `WITNESS_LOG_ALLOW_PRIVATE_WITNESSES=1`, if any is loopback, private or
 otherwise not globally routable; the connection then goes only to the
-addresses it checked, so a second DNS answer cannot redirect it. A
-refused witness is an outcome with the reason; nothing is sent to it. The
-operator's own directories (pinned, or `$WITNESS_LOG_HOME/witnesses.json`)
-may name anything, so a local testnet on `127.0.0.1` works there without
-the switch.
+addresses it checked, so a second DNS answer cannot redirect it. A witness
+an `http_proxy`/`https_proxy` would carry is refused too (the proxy
+resolves the name itself, so the check could not hold; through 0.7.2 such
+requests went through the proxy unchecked); list the host in `no_proxy`
+or pin the directory. A refused witness is an outcome with the reason;
+nothing is sent to it. The operator's own directories (pinned, or
+`$WITNESS_LOG_HOME/witnesses.json`) need no switch and may name anything,
+so a local testnet on `127.0.0.1` works there.
 
 Identity: by default each session id gets its own identity, stored in its
 journal header (`0600`). Set `WITNESS_LOG_IDENTITY_SEED_ENV` in the

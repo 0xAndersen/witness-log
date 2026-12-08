@@ -374,11 +374,12 @@ def p_mcp_user(a: Agent):
     from mcp.client.client import Client
     from mcp.client.stdio import StdioServerParameters
     server = os.path.join(REPO, "integrations", "mcp", "witness_mcp_server.py")
-    # The swarm's witnesses are on 127.0.0.1: the operator's switch lets a
-    # directory passed in a tool call name them.
+    # The agent passes its directory in the tool call, which the operator
+    # must allow; the swarm's witnesses are on 127.0.0.1, which a second
+    # operator switch lets such a directory name.
     params = StdioServerParameters(command=sys.executable, args=[server],
                                    env={**os.environ, "WITNESS_LOG_HOME": os.path.join(a.dir, "mcp-home"),
-                                        "WITNESS_LOG_ALLOW_PRIVATE_WITNESSES": "1"})
+                                        "WITNESS_LOG_ALLOW_PRIVATE_WITNESSES": "1", "WITNESS_LOG_ALLOW_CALLER_DIRECTORIES": "1"})
 
     def data(r):
         sc = getattr(r, "structured_content", None)

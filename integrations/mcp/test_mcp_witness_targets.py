@@ -1,7 +1,9 @@
 """What a directory passed to submit_to_witnesses may make the server
 contact (security sweep F9). The model may supply that directory, so its
 URLs must not turn the server into a way to reach the host's metadata
-service or private network: link-local and metadata addresses are always
+service or private network. Since 0.7.3 such a directory is refused
+outright unless the operator set WITNESS_LOG_ALLOW_CALLER_DIRECTORIES=1
+(these tests set it); then link-local and metadata addresses are always
 refused for it, loopback and private ones unless the operator set
 WITNESS_LOG_ALLOW_PRIVATE_WITNESSES=1, and redirects are never followed.
 The operator's own directories (pinned, $WITNESS_LOG_HOME/witnesses.json)
@@ -82,7 +84,9 @@ def witnesses():
 
 def _params(home, **env):
     return StdioServerParameters(
-        command=sys.executable, args=["-m", "witness_log.mcp_server"], env={"WITNESS_LOG_HOME": str(home), **env}
+        command=sys.executable,
+        args=["-m", "witness_log.mcp_server"],
+        env={"WITNESS_LOG_HOME": str(home), "WITNESS_LOG_ALLOW_CALLER_DIRECTORIES": "1", **env},
     )
 
 

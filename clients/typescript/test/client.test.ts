@@ -8,7 +8,7 @@ import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -68,14 +68,15 @@ describe("@witness-log/client", { skip: existsSync(BIN) ? false : `no CLI at ${B
       procs.push(p);
       await waitHealthy(url);
     }
-    // The test's witnesses are on 127.0.0.1, which a directory passed in a
-    // tool call may only name when the operator allows it.
+    // The test passes its directory in the tool call, which the operator
+    // must allow, and its witnesses are on 127.0.0.1, which such a
+    // directory may only name when the operator allows that too.
     wl = await WitnessLogMCP.start({
       sessionId: "agent-1",
       serverPath: SERVER,
       home: join(tmp, "home"),
       metadata: { model: "test" },
-      env: { WITNESS_LOG_ALLOW_PRIVATE_WITNESSES: "1" },
+      env: { WITNESS_LOG_ALLOW_PRIVATE_WITNESSES: "1", WITNESS_LOG_ALLOW_CALLER_DIRECTORIES: "1" },
     });
   });
 
@@ -165,6 +166,31 @@ describe("@witness-log/client", { skip: existsSync(BIN) ? false : `no CLI at ${B
     const contradicted = await cli.verify(d, { knownHeads: [`1:${"ab".repeat(32)}`] });
     assert.equal(contradicted.verdict, "DIVERGED");
     assert.equal(contradicted.exitCode, 30);
+  });
+
+  it("python -m starts outside the caller's directory", async () => {
+    // `python -m` puts its working directory first on sys.path: a json.py
+    // in the project the host runs from would run inside the server.
+    const proj = await mkdtemp(join(tmpdir(), "wl-proj-"));
+    const marker = join(proj, "planted-code-ran");
+    await writeFile(join(proj, "json.py"), `open(${JSON.stringify(marker)}, "w").write("ran")\nraise SystemExit("planted")\n`);
+    const prev = process.cwd();
+    process.chdir(proj);
+    let m: WitnessLogMCP | undefined;
+    try {
+      m = await WitnessLogMCP.start({
+        sessionId: "agent-3",
+        python: process.env.WITNESS_LOG_PYTHON ?? "python3",
+        home: "home3", // relative: resolved before the server leaves this directory
+      });
+      assert.equal(m.head.treeSize, 0);
+    } finally {
+      process.chdir(prev);
+      await m?.close();
+    }
+    assert.equal(existsSync(marker), false);
+    assert.ok(existsSync(join(proj, "home3", "agent-3", "journal.jsonl")));
+    await rm(proj, { recursive: true, force: true });
   });
 
   it("bind matches a handoff between two agents", async () => {

@@ -33,6 +33,7 @@ import ipaddress
 import json
 import queue
 import random
+import re
 import socket
 import threading
 import time
@@ -158,40 +159,76 @@ def witness_address_guard(allow_private: bool = False) -> Guard:
     addresses, which :func:`_post` then connects to without resolving
     again."""
 
+    def check(host: str, resolved: Any) -> None:
+        # An IPv6 address can carry an IPv4 one (mapped, compatible,
+        # NAT64, 6to4, Teredo): a NAT64 gateway turns 64:ff9b::a9fe:a9fe
+        # into 169.254.169.254. Every address it names must pass.
+        named = [resolved, *_embedded_ipv4(resolved)]
+        if any(
+            ip in METADATA_ADDRESSES
+            or ip.is_link_local
+            or ip.is_unspecified
+            or ip.is_multicast
+            or any(ip in n for n in NEVER_WITNESS_NETWORKS if n.version == ip.version)
+            for ip in named
+        ):
+            raise ValueError(
+                f"witness host {host!r} resolves to {resolved}, a link-local, metadata or otherwise "
+                "non-routable address; refused for a directory passed in a tool call"
+            )
+        if not allow_private and not all(
+            ip.is_global and not any(ip in n for n in NOT_PUBLIC_NETWORKS if n.version == ip.version) for ip in named
+        ):
+            raise ValueError(
+                f"witness host {host!r} resolves to {resolved}, a loopback or private address; refused for "
+                f"a directory passed in a tool call (pin the directory with WITNESS_LOG_TRUSTED_DIRECTORY, "
+                f"or set {ALLOW_PRIVATE_ENV}=1 for a local testnet)"
+            )
+
     def guard(host: str, port: int) -> List[Tuple[Any, ...]]:
+        # Everything that can be decided from the name is decided before
+        # it is looked up: a lookup of a name the caller chose already
+        # sends data to whoever runs its DNS zone.
+        literal = _ip_literal(host)
+        if literal is not None:
+            check(host, literal)
+        else:
+            _check_host_name(host, allow_private)
         try:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError as e:
             raise ValueError(f"witness host {host!r} does not resolve: {e}") from e
         for info in infos:
-            resolved = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
-            # An IPv6 address can carry an IPv4 one (mapped, compatible,
-            # NAT64, 6to4, Teredo): a NAT64 gateway turns 64:ff9b::a9fe:a9fe
-            # into 169.254.169.254. Every address it names must pass.
-            named = [resolved, *_embedded_ipv4(resolved)]
-            if any(
-                ip in METADATA_ADDRESSES
-                or ip.is_link_local
-                or ip.is_unspecified
-                or ip.is_multicast
-                or any(ip in n for n in NEVER_WITNESS_NETWORKS if n.version == ip.version)
-                for ip in named
-            ):
-                raise ValueError(
-                    f"witness host {host!r} resolves to {resolved}, a link-local, metadata or otherwise "
-                    "non-routable address; refused for a directory passed in a tool call"
-                )
-            if not allow_private and not all(
-                ip.is_global and not any(ip in n for n in NOT_PUBLIC_NETWORKS if n.version == ip.version) for ip in named
-            ):
-                raise ValueError(
-                    f"witness host {host!r} resolves to {resolved}, a loopback or private address; refused for "
-                    f"a directory passed in a tool call (pin the directory with WITNESS_LOG_TRUSTED_DIRECTORY, "
-                    f"or set {ALLOW_PRIVATE_ENV}=1 for a local testnet)"
-                )
+            check(host, ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]))
         return infos
 
     return guard
+
+
+_HOST_LABEL = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
+# Names that never reach the public DNS, so never a public witness.
+_LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".intranet", ".lan", ".home", ".corp", ".home.arpa", ".localdomain")
+
+
+def _ip_literal(host: str) -> Any:
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return None
+
+
+def _check_host_name(host: str, allow_private: bool) -> None:
+    """Refuse, without resolving it, a name that is not a DNS host name or
+    (unless ``allow_private``) one that only a local resolver answers."""
+    name = host.rstrip(".").lower()
+    labels = name.split(".")
+    if not name or len(name) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in labels):
+        raise ValueError(f"witness host {host!r} is not a valid DNS host name; refused for a directory passed in a tool call")
+    if not allow_private and (len(labels) == 1 or name == "localhost" or name.endswith(_LOCAL_SUFFIXES)):
+        raise ValueError(
+            f"witness host {host!r} is a local name, so a loopback or private address; refused for a directory passed in a tool call "
+            f"(pin the directory with WITNESS_LOG_TRUSTED_DIRECTORY, or set {ALLOW_PRIVATE_ENV}=1 for a local testnet)"
+        )
 
 
 def _uses_proxy(scheme: str, host: str) -> bool:
@@ -207,31 +244,43 @@ def _post(url: str, body: str, timeout: float, guard: Optional[Guard] = None) ->
     evaluation against the MCP server, which returned the file's first
     200 bytes to the caller). Redirects are not followed (a 3xx is
     returned as the status). With a ``guard``, the host is vetted first
-    and, unless a proxy carries the request, the connection goes only to
-    the addresses the guard returned."""
+    and the connection goes only to the addresses the guard returned. A
+    guarded URL that an HTTP(S) proxy would carry (``http_proxy`` /
+    ``https_proxy`` without a matching ``no_proxy``) is refused before
+    anything is resolved: the proxy resolves the name itself, so the
+    vetted addresses could not be enforced. Through 0.7.2 the request
+    then went through the proxy unpinned, silently."""
     if not (url.startswith("http://") or url.startswith("https://")):
         raise ValueError(f"witness url must be http:// or https://, got {url!r}")
     handlers: List[Any] = [_NoRedirect()]
     if guard is not None:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname or ""
+        if _uses_proxy(parts.scheme, host):
+            raise ValueError(
+                f"witness host {host!r} would be reached through the {parts.scheme} proxy, which resolves the name "
+                "itself, so its address cannot be checked; refused for a directory passed in a tool call (add the "
+                "host to no_proxy, or pin the directory with WITNESS_LOG_TRUSTED_DIRECTORY)"
+            )
         addresses = guard(host, parts.port or (443 if parts.scheme == "https" else 80))
-        if not _uses_proxy(parts.scheme, host):
-            pinned_http = _pinned_connection(http.client.HTTPConnection, addresses)
-            pinned_https = _pinned_connection(http.client.HTTPSConnection, addresses)
+        pinned_http = _pinned_connection(http.client.HTTPConnection, addresses)
+        pinned_https = _pinned_connection(http.client.HTTPSConnection, addresses)
 
-            class PinnedHTTP(urllib.request.HTTPHandler):
-                def http_open(self, req):  # noqa: ANN001,D102
-                    return self.do_open(pinned_http, req)
+        class PinnedHTTP(urllib.request.HTTPHandler):
+            def http_open(self, req):  # noqa: ANN001,D102
+                return self.do_open(pinned_http, req)
 
-            class PinnedHTTPS(urllib.request.HTTPSHandler):
-                def https_open(self, req):  # noqa: ANN001,D102
-                    kw: Dict[str, Any] = {"context": self._context}
-                    if hasattr(self, "_check_hostname"):  # Python < 3.12
-                        kw["check_hostname"] = self._check_hostname
-                    return self.do_open(pinned_https, req, **kw)
+        class PinnedHTTPS(urllib.request.HTTPSHandler):
+            def https_open(self, req):  # noqa: ANN001,D102
+                kw: Dict[str, Any] = {"context": self._context}
+                if hasattr(self, "_check_hostname"):  # Python < 3.12
+                    kw["check_hostname"] = self._check_hostname
+                return self.do_open(pinned_https, req, **kw)
 
-            handlers += [PinnedHTTP(), PinnedHTTPS()]
+        # No ProxyHandler: build_opener adds one from the environment, and
+        # it would route through a proxy after all (the check above says
+        # none applies; this makes that hold for the request itself).
+        handlers += [urllib.request.ProxyHandler({}), PinnedHTTP(), PinnedHTTPS()]
     opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(
         url.rstrip("/") + "/add-checkpoint",
