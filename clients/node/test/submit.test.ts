@@ -143,7 +143,7 @@ describe("submit to witnesses (mock tlog-witness servers)", () => {
     log.appendIntent("a");
     await assert.rejects(log.submit({ nope: 1 } as never), /directory must be/);
     await assert.rejects(log.submit([w1.entry()], { min: 0 }), /at least 1/);
-    const r = await log.submit([{ ...w1.entry(), url: "file:///etc/passwd" }]);
+    const r = await log.submit([{ ...w1.entry(), url: "file:///tmp/not-a-witness" }]);
     assert.equal(r.outcomes[0].status, 0);
     assert.match(String(r.outcomes[0].error), /http:\/\/ or https:\/\//);
     assert.equal(existsSync(`${log.path}.witnesses.json`), true);

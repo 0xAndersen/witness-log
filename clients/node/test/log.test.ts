@@ -224,7 +224,7 @@ describe("openLog, append, export, verify", () => {
     assert.throws(() => a.appendHandoff("sent", "zz", state), WitnessLogError);
 
     a.appendExternalAnchor("https://rekor.sigstore.dev/api/v1/log/entries/abc", { logIndex: 1 });
-    assert.throws(() => a.appendExternalAnchor("file:///etc/passwd", "{}"), WitnessLogError);
+    assert.throws(() => a.appendExternalAnchor("file:///tmp/not-a-witness", "{}"), WitnessLogError);
     for (const log of [a, b]) {
       assert.equal(bothVerdicts(log.exportDossier()).verdict, "UNANCHORED");
       log.close();

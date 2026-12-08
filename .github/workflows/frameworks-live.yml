@@ -6,12 +6,12 @@ name: Framework adapters (live)
 # model, no network). An adapter that imports fine but crashes once the
 # real SDK calls it is exactly what this catches; the ordinary CI job
 # installs the pinned floors and stays green when a framework ships a
-# breaking release. Runs nightly, on demand, and on pull requests that
+# breaking release. Runs weekly, on demand, and on pull requests that
 # touch the adapters.
 
 on:
   schedule:
-    - cron: "17 4 * * *"
+    - cron: "47 4 * * 1" # weekly (Monday)
   workflow_dispatch:
   pull_request:
     paths:

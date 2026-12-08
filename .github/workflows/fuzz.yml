@@ -2,7 +2,7 @@ name: Fuzz (scheduled)
 
 on:
   schedule:
-    - cron: "17 4 * * *" # daily
+    - cron: "17 4 * * 1" # weekly (Monday); run it by hand after fuzz-relevant changes
   workflow_dispatch: {}
 
 permissions:
@@ -31,7 +31,7 @@ jobs:
       - name: Restore fuzz corpus cache
         # Coverage-guided fuzzing restarted from zero every run without
         # this -- a corpus that took days to build interesting inputs
-        # into was thrown away nightly. See the pre-launch review,
+        # into was thrown away each run. See the pre-launch review,
         # finding 24.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -40,7 +40,7 @@ jobs:
           restore-keys: |
             fuzz-corpus-${{ matrix.target }}-
       - name: Fuzz ${{ matrix.target }}
-        # Raised from 300s: this is the nightly scheduled job, not a PR
+        # Raised from 300s: this is the weekly scheduled job, not a PR
         # check -- it isn't blocking anyone's merge, so it can afford to
         # run substantially longer per target for meaningfully better
         # coverage-guided exploration. See the pre-launch review, finding 24.

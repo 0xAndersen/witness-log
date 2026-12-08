@@ -107,7 +107,7 @@ def test_ttl_expiry_rotates_session_instead_of_diverging():
         ("w", "", "http://x", "00" * 32),
         ("w", "  ", "http://x", "00" * 32),
         ("", "Org", "http://x", "00" * 32),
-        ("w", "Org", "file:///etc/passwd", "00" * 32),
+        ("w", "Org", "file:///tmp/not-a-witness", "00" * 32),
     ],
 )
 def test_witness_entry_rejects_malformed_fields(args):
