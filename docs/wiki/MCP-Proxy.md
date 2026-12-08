@@ -121,7 +121,7 @@ carry.
 - The wrapped server is the code being audited, often someone else's
   (`npx -y ...`). It is started with the proxy's environment minus
   `WITNESS_LOG_IDENTITY_SEED_ENV` and the variable it names (the raw
-  seed, `AGENT_KEY=<64 hex>` in the sealed setup), on every restart too,
+  seed, `AGENT_SEED=<64 hex>` in the sealed setup), on every restart too,
   so it cannot sign as the log that audits it by reading its own
   environment (through 0.6.0 it inherited both). That is hygiene, not
   isolation: a child running as the same OS user can still read

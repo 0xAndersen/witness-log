@@ -69,7 +69,8 @@ sha256sum --ignore-missing -c SHA256SUMS
 
 The GitHub Action and the project's Docker image build run that check
 themselves. PyPI wheels carry PEP 740 attestations from Trusted
-Publishing; npm packages carry npm provenance.
+Publishing. The npm packages are not published yet; build them from a
+release tag (`docs/wiki/Quickstart-TypeScript.md`).
 
 ## Known, disclosed limitations
 

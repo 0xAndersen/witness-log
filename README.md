@@ -77,11 +77,12 @@ for one size, refuses (`422`) and writes evidence anyone can check.
 
 A **dossier** is one JSON file: identity, leaves, checkpoint, bindings, receipts. The verifier brings two inputs
 of its own, the identity it expects and the witness directory it trusts, and `WITNESSED` needs cosignatures from
-two distinct `operator_org` values in *that* directory. A fabricated dossier with invented auditors tops out at
-`UNANCHORED`.
+two distinct `operator_org` values in *that* directory. A fabricated dossier with invented auditors never reaches
+`WITNESSED`: it is `UNANCHORED` without a directory and `CONSISTENT-UNWITNESSED` with one, and with `--identity`
+it is `INVALID` unless it was signed with that key.
 
 ```sh
-witness-log verify dossier.json --identity "$AGENT_KEY" --directory trusted.json   # exit 0 = WITNESSED
+witness-log verify dossier.json --identity "$AGENT_IDENTITY" --directory trusted.json   # exit 0 = WITNESSED
 ```
 
 `0` WITNESSED · `11` WITNESSED, but not by a majority of your directory · `10` CONSISTENT-UNWITNESSED ·
@@ -139,7 +140,7 @@ print(log.submit("trusted.json")["verdict"])                   # one witnessing 
 ```
 
 `log.disclose(i)` hands an auditor one entry's salt; `Witnesser` witnesses in the background without blocking
-the agent; `WITNESS_LOG_IDENTITY_SEED_ENV` seals every journal so the key never touches disk. Adapters:
+the agent; `WITNESS_LOG_IDENTITY_SEED_ENV` seals every journal, so the identity key is in no journal file. Adapters:
 `pip install "witness-log[openai-agents]"` (also `langchain`, `langgraph`, `google-adk`, `pydantic-ai`,
 `autogen`, `llamaindex`, `crewai`), each run against the live framework nightly.
 [Quickstart: Python](docs/wiki/Quickstart-Python.md).

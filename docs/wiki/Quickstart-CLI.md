@@ -19,10 +19,24 @@ Linux x86_64/aarch64, macOS Intel/Apple Silicon, Windows. No runtime.
 
 ```sh
 cargo install witness-log-cli            # from crates.io (Rust 1.75+)
-# or prebuilt: the archive for your platform from
-# https://github.com/0xAndersen/witness-log/releases/latest, then `sha256sum -c SHA256SUMS`
 witness-log --version
 witness-log demo
+```
+
+Or a prebuilt release, checked before you run it. The attestation proves
+the release workflow built `SHA256SUMS` from the tagged commit; the
+checksum proves your archive is the one it lists. Each step runs only if
+the one before it passed (needs the [GitHub CLI](https://cli.github.com)):
+
+```sh
+v=v0.7.2 t=x86_64-unknown-linux-gnu    # or aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
+gh release download "$v" --repo 0xAndersen/witness-log -p SHA256SUMS -p "witness-log-$v-$t.tar.gz" &&
+gh attestation verify SHA256SUMS --repo 0xAndersen/witness-log \
+  --signer-workflow 0xAndersen/witness-log/.github/workflows/release.yml \
+  --deny-self-hosted-runners &&
+sha256sum --ignore-missing -c SHA256SUMS &&
+mkdir -p witness-log-bin && tar xzf "witness-log-$v-$t.tar.gz" -C witness-log-bin &&
+./witness-log-bin/witness-log --version
 ```
 
 `demo` writes nothing to disk and talks to no network. With throwaway keys
@@ -137,14 +151,17 @@ The reasoning behind each is in [Verification and verdicts](Verification-and-Ver
 
 **The deployment gate is one line:**
 
-<!-- doctest: group=gate before="witness-log testnet up --out trusted.json && witness-log log init agent.jsonl && witness-log log append agent.jsonl --memory hello && witness-log submit agent.jsonl --directory trusted.json --out dossier.json && AGENT_KEY=$(witness-log log info agent.jsonl | jq -r .identity)" after="witness-log testnet down" -->
+<!-- doctest: group=gate before="witness-log testnet up --out trusted.json && witness-log log init agent.jsonl && witness-log log append agent.jsonl --memory hello && witness-log submit agent.jsonl --directory trusted.json --out dossier.json && AGENT_IDENTITY=$(witness-log log info agent.jsonl | jq -r .identity)" after="witness-log testnet down" -->
 ```sh
-witness-log verify dossier.json --identity "$AGENT_KEY" --directory trusted.json --min-witnesses 3 || exit 1
+witness-log verify dossier.json --identity "$AGENT_IDENTITY" --directory trusted.json --min-witnesses 3 || exit 1
 ```
 
-`$AGENT_KEY` is the identity you *expect* (from your configuration, not
-from the dossier). `trusted.json` is the directory you curated. Both are
-inputs from outside the file; that is what makes the gate mean something.
+`$AGENT_IDENTITY` is the identity you *expect* (from your configuration, not
+from the dossier): the agent's public key, never its seed. The CLI cannot
+tell the two apart (both are 64 hex characters), and an argument shows up
+in process lists and CI logs. `trusted.json` is the directory you curated.
+Both are inputs from outside the file; that is what makes the gate mean
+something.
 `--min-witnesses` is an absolute floor on receipt count, added because a
 fraction of a 60-entry directory is not a useful threshold. Omit it and
 the CLI will warn you when the directory is large. A floor of 3 against a
@@ -158,13 +175,13 @@ it, or accept the split-view risk explicitly with `--allow-sub-majority`.
 
 ## 3. Get a journal witnessed
 
-<!-- doctest: group=submit before="witness-log testnet up --out trusted.json && witness-log log init agent.jsonl && witness-log log append agent.jsonl --memory hello && AGENT_KEY=$(witness-log log info agent.jsonl | jq -r .identity)" after="witness-log testnet down" -->
+<!-- doctest: group=submit before="witness-log testnet up --out trusted.json && witness-log log init agent.jsonl && witness-log log append agent.jsonl --memory hello && AGENT_IDENTITY=$(witness-log log info agent.jsonl | jq -r .identity)" after="witness-log testnet down" -->
 ```sh
 witness-log submit agent.jsonl --directory trusted.json --out dossier.json
-witness-log verify dossier.json --identity "$AGENT_KEY" --directory trusted.json
+witness-log verify dossier.json --identity "$AGENT_IDENTITY" --directory trusted.json
 ```
 
-(`submit` and `witness submit` are the same command.) `$AGENT_KEY` is the
+(`submit` and `witness submit` are the same command.) `$AGENT_IDENTITY` is the
 identity `log init` printed, kept where the log's operator cannot change it,
 as in the gate above; the dossier's own `identity_pubkey` would only show
 that the file agrees with itself.
@@ -191,7 +208,7 @@ Where `trusted.json` comes from: [Getting witnessed](Getting-Witnessed) and
 under two organisation names and list their entries (`witness init`
 prints the entry as JSON on stdout; the prose goes to stderr):
 
-<!-- doctest: group=manual timeout=30 before="witness-log log init agent.jsonl && witness-log log append agent.jsonl --memory hello && AGENT_KEY=$(witness-log log info agent.jsonl | jq -r .identity)" -->
+<!-- doctest: group=manual timeout=30 before="witness-log log init agent.jsonl && witness-log log append agent.jsonl --memory hello && AGENT_IDENTITY=$(witness-log log info agent.jsonl | jq -r .identity)" -->
 ```sh
 witness-log witness init w1 --name w1.local/w --org "Org One" --url http://127.0.0.1:7381 > w1.json
 witness-log witness init w2 --name w2.local/w --org "Org Two" --url http://127.0.0.1:7382 > w2.json
@@ -201,7 +218,7 @@ until witness-log witness info http://127.0.0.1:7381 >/dev/null 2>&1 &&
       witness-log witness info http://127.0.0.1:7382 >/dev/null 2>&1; do sleep 0.2; done   # until both answer
 jq -s '{witnesses: .}' w1.json w2.json > trusted.json     # or a bare array: jq -s . w1.json w2.json
 witness-log witness submit agent.jsonl --directory trusted.json --out dossier.json
-witness-log verify dossier.json --identity "$AGENT_KEY" --directory trusted.json   # exit 0
+witness-log verify dossier.json --identity "$AGENT_IDENTITY" --directory trusted.json   # exit 0
 ```
 
 Both witnesses are yours, so this proves the mechanics, not independence:

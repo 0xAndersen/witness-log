@@ -102,13 +102,23 @@ and `submit` handles it ([Witness protocol walkthrough](Witness-Protocol-Walkthr
 ## Your side, against the public registry
 
 ```sh
-git clone https://github.com/0xAndersen/witness-log && cd witness-log
-witness-log directory build --out trusted.json           # every registered independent witness
+git clone --depth 1 --branch v0.7.2 https://github.com/0xAndersen/witness-log && cd witness-log
+witness-log directory build --out trusted.json           # the registry's entries at this tag
 jq '.witnesses | length' trusted.json                     # 0 today
+jq '.witnesses[] | {name, operator_org, url}' trusted.json   # read every entry before you trust it
 witness-log witness submit agent.jsonl --directory trusted.json --out dossier.json --min 2
 witness-log verify dossier.json --identity "$AGENT_IDENTITY" --directory trusted.json \
   --min-witnesses 2 --subject-org "<your organisation>"
 ```
+
+A directory built from `registry/` trusts the project's curation of it as
+of the commit you cloned: whoever can merge to the registry decides which
+keys count. Each entry's `operator_org` is what its operator declared: CI
+checks the format and that the witness serves the same key and label, not
+who actually runs it.
+Pin what you checked: build from a tag or commit (as above), review the
+entries, and keep `trusted.json` in your own configuration rather than
+rebuilding it from the latest `main`.
 
 With zero entries `submit` has nobody to talk to and exits 1; the verdict
 against an empty directory is CONSISTENT-UNWITNESSED. Once the registry

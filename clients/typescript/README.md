@@ -50,7 +50,7 @@ pip install "witness-log[mcp]"           # only for WitnessLogMCP (Python 3.10+)
 import { verifyDossier } from "@witness-log/client";
 
 const r = verifyDossier(JSON.parse(readFileSync("dossier.json", "utf8")), {
-  identity: AGENT_KEY,                   // obtained out of band, never from the dossier
+  identity: AGENT_IDENTITY,                   // obtained out of band, never from the dossier
   directory: trusted,                    // {witnesses: [...]} YOU trust; without it the ceiling is UNANCHORED
   minWitnesses: 2,                       // or threshold: 0.66 (the default)
   subjectOrg: "Alpha Payments",          // who operates this log: its own witnesses never count as independent
@@ -113,7 +113,7 @@ import { WitnessLogCLI } from "@witness-log/client";
 
 const cli = new WitnessLogCLI();                     // $WITNESS_LOG_BIN or `witness-log` on PATH
 const r = await cli.verify("dossier.json", {
-  identity: AGENT_KEY,                               // obtained out of band, never from the dossier
+  identity: AGENT_IDENTITY,                               // obtained out of band, never from the dossier
   directory: "trusted.json",                         // witnesses YOU trust
   minWitnesses: 2,
 });
