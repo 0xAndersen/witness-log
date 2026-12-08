@@ -5,8 +5,11 @@
 <!-- Nothing on this page loads from anywhere but its own origin: the engine
      (wasm) and the script are local, and a dossier is read from a file you
      choose. 'wasm-unsafe-eval' is what WebAssembly instantiation needs;
-     inline styles are the page's own. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+     inline styles are the page's own. Trusted Types: HTML reaches the page
+     only through verify.js's one policy, "witness-log", which writes text
+     from a file escaped. frame-ancestors cannot be set from a meta tag
+     (web/README.md). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types witness-log">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>witness-log verifier</title>
 <meta name="description" content="Verify a witness-log dossier in your browser. Nothing leaves this page.">
@@ -93,6 +96,9 @@
   button.primary:disabled { opacity: 0.45; cursor: default; }
   button.quiet { background: transparent; color: var(--cyan); border: 1px solid var(--rule); border-radius: 4px; padding: 7px 12px; cursor: pointer; font-size: 14px; }
 
+  .note { color: var(--muted); font-size: 13px; max-width: 80ch; margin: 4px 0 0; }
+  .note.bad-note { color: var(--amber); margin: 0 0 10px; }
+  .note:empty { display: none; }
   .status { color: var(--muted); font-size: 14px; min-height: 1.5em; margin: 8px 0 0; }
   .status.error { color: var(--bad); }
 
@@ -128,8 +134,10 @@
   td { padding: 6px 10px 6px 0; border-bottom: 1px solid var(--rule-soft); vertical-align: top; white-space: nowrap; }
   td.wrap { white-space: normal; min-width: 18ch; }
   /* Text from the dossier cannot reorder what is around it: a right-to-left
-     override in an operator name or a failure message stays inside its cell. */
-  td, dd, .checks small, #bind-out, #disclose-out, option { unicode-bidi: isolate; }
+     override in an operator name or a failure message stays inside its cell.
+     Within a cell, verify.js also puts each value from a file in its own
+     <bdi> and writes bidi and control characters as \u{..}. */
+  td, dd, .checks small, #bind-out, #disclose-out, option, bdi { unicode-bidi: isolate; }
   td .ok { color: var(--ok); } td .bad { color: var(--bad); } td .dim { color: var(--muted); }
   tr.invalid td { color: var(--bad); }
   .amber { color: var(--amber); }
@@ -165,7 +173,7 @@
   <p class="intro">
     A dossier is an agent's execution record: its leaves, the checkpoint its identity key signed over them, and the receipts
     witnesses gave for that checkpoint. This page rebuilds the Merkle root from the leaves, checks every signature, and gives
-    one of four verdicts. <strong>To reach WITNESSED, add a witness directory you trust</strong>: receipts are scored against
+    one of five verdicts. <strong>To reach WITNESSED, add a witness directory you trust</strong>: receipts are scored against
     your directory, never against the one inside the file.
   </p>
 
@@ -205,7 +213,10 @@
     <button class="primary" id="verify" disabled>Verify</button>
     <button class="quiet" id="clear-directory" hidden>Remove directory</button>
   </div>
-  <p class="status" id="status">Loading the verifier…</p>
+  <p class="note" id="not-applied">This page does not apply revocations or witness equivocation evidence that you hold
+    separately from the dossier. If you have any, run <code>witness-log verify --revocations FILE --evidence FILE</code>:
+    either can turn a verdict shown here into INVALID or DIVERGED.</p>
+  <p class="status" id="status" role="status">Loading the verifier…</p>
 
   <section class="result" id="result" hidden>
     <div class="verdict" id="verdict">
@@ -228,12 +239,13 @@
     <div class="tablewrap" id="bindings"></div>
 
     <details>
-      <summary>Full report (same fields as <code>witness-log verify --json</code>)</summary>
+      <summary>Full report (the <code>report</code> object of <code>witness-log verify --json</code>)</summary>
       <pre class="json" id="report-json"></pre>
     </details>
 
     <div class="tool">
       <h3>Check a disclosed payload <small>SPEC §8: does this payload and salt reproduce a leaf's payload_hash</small></h3>
+      <p class="note bad-note" id="disclose-note"></p>
       <div class="row">
         <label>Leaf
           <select id="disclose-leaf"></select>
@@ -262,7 +274,7 @@
   </section>
 
   <footer>
-    <span>Offline: the verifier is WebAssembly built from <code>crates/witness-log-wasm</code>; this page makes no requests after loading.</span>
+    <span>Offline: the verifier is WebAssembly built from <code>crates/witness-log-wasm</code> (Rust) or <code>clients/go</code> (Go); this page makes no requests after loading.</span>
     <span class="mono" id="engine"></span>
     <a href="https://github.com/0xAndersen/witness-log">Source and specification</a>
   </footer>
