@@ -51,9 +51,9 @@ const dossier = log.exportDossier();
 
 A `LanguageModelV2Middleware` for `wrapLanguageModel`. Every tool call the
 model emits becomes an intent leaf (including provider-executed tools and
-tools you did not write), the tool results that come back in the next
-call's prompt become result leaves, and each generation adds a memory leaf
-(model, finish reason, usage; `recordText: true` adds the text). Covers
+tools you did not write), the result a later prompt carries for such a
+call becomes a result leaf, and each generation adds a memory leaf (model,
+finish reason, usage; `recordText: true` adds the text). Covers
 `generateText` and `streamText`.
 
 ```ts
@@ -63,6 +63,22 @@ import { witnessMiddleware } from "@witness-log/ai-sdk";
 const model = wrapLanguageModel({ model: openai("gpt-4o"), middleware: witnessMiddleware(log) });
 ```
 
+Where a result leaf comes from: the middleware sits between the SDK and the
+model, so all it sees of a tool's result is what the next prompt says the
+tool returned. In a chat app that prompt is built from message history the
+browser sends, which anyone can edit. So a result is recorded only for a
+call whose intent this middleware instance recorded (same call id and tool
+name), once, with that intent's `intent_index`. A tool call and result in
+the history that this instance never saw the model make are not recorded
+at all, whether forged, made before a restart or a cold start, or handled
+by another server instance, and a changed output sent again under an id
+already recorded is not recorded twice. For a client-side tool (no
+`execute`) the recorded output is still what the browser reported. For the
+output of a tool your server runs, use `witnessTools`, which records what
+`execute` returned. An instance remembers at most `maxPendingCalls`
+(default 10000) calls awaiting a result and forgets the oldest first, so
+one created at module scope does not grow without bound.
+
 ### `witnessTelemetry(log)`: an OpenTelemetry span exporter
 
 The AI SDK's `experimental_telemetry` emits spans; this exporter turns
@@ -70,7 +86,9 @@ The AI SDK's `experimental_telemetry` emits spans; this exporter turns
 `ai.generateText` / `ai.streamText` / `ai.generateObject` /
 `ai.streamObject` spans into a memory leaf (operation, function id, model,
 finish reason, token usage, trace and span ids). Use it when telemetry is
-already wired and you want the log to follow it.
+already wired and you want the log to follow it. An exporter sees a span
+only after it ends, so a tool's intent leaf is written after the tool ran
+and says so (`late: true`).
 
 ```ts
 import { BasicTracerProvider, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
@@ -118,7 +136,8 @@ you trust, which is what turns `UNANCHORED` into `WITNESSED`. See the
 
 `npm test` runs against the real `ai` package with `MockLanguageModelV2`
 from `ai/test` (two-step tool call, errors, redaction, streaming tools,
-middleware over `generateText` and `streamText`, the telemetry exporter
+middleware over `generateText` and `streamText`, forged and replayed tool
+results in message history, the telemetry exporter
 through a `BasicTracerProvider`), and checks every resulting dossier with
 both verifiers.
 

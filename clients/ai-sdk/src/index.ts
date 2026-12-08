@@ -7,12 +7,13 @@
  *   before the tool runs, a result leaf after. Fail-closed: if the intent
  *   cannot be committed, the tool does not run.
  * - `witnessMiddleware(log)` is a `LanguageModelV2Middleware`: records every
- *   tool call the model emits (intent) and every tool result that comes back
- *   in the next prompt (result), plus one memory leaf per generation. Works
- *   with provider-executed tools and with tools you did not write.
+ *   tool call the model emits (intent) and, for those calls, the result a
+ *   later prompt carries (result), plus one memory leaf per generation.
+ *   Works with provider-executed tools and with tools you did not write.
  * - `witnessTelemetry(log)` is an OpenTelemetry `SpanExporter` for the AI
- *   SDK's `experimental_telemetry`: `ai.toolCall` spans become intent and
- *   result leaves, `ai.generateText`/`ai.streamText` spans a memory leaf.
+ *   SDK's `experimental_telemetry`: `ai.toolCall` spans become intent
+ *   (`late: true`) and result leaves, `ai.generateText`/`ai.streamText`
+ *   spans a memory leaf.
  *
  * Payloads are JSON objects with a `profile` field so a reader knows what
  * it is looking at. witness-log never stores them; the log holds salted
@@ -153,41 +154,74 @@ export interface WitnessMiddlewareOptions {
   recordOutputs?: boolean;
   /** Also record one memory leaf per generation (model, finish reason, usage). Default true. */
   recordGenerations?: boolean;
+  /**
+   * How many tool calls still waiting for their result one middleware
+   * remembers. Default 10000. Past it the oldest is forgotten, and a result
+   * for it is no longer recorded.
+   */
+  maxPendingCalls?: number;
+}
+
+const DEFAULT_MAX_PENDING_CALLS = 10_000;
+
+/** A tool call this middleware recorded and has not yet seen the result of. */
+interface PendingCall {
+  intentIndex: number;
+  tool: string;
 }
 
 /**
  * A `LanguageModelV2Middleware` for `wrapLanguageModel({ model, middleware })`.
  * Every tool call the model emits becomes an intent leaf (including
- * provider-executed ones); the tool results that come back in the next
- * call's prompt become result leaves (once per tool call id); each
- * generation adds a memory leaf. `wrapGenerate` and `wrapStream` are both
- * covered.
+ * provider-executed ones); each generation adds a memory leaf.
+ * `wrapGenerate` and `wrapStream` are both covered.
+ *
+ * A result leaf records what a later prompt says a call returned, once,
+ * and only for a call this middleware instance recorded the intent of (same
+ * call id and tool name). The rest of a prompt is the caller's to write: in
+ * a chat app the message history comes from the browser, so a tool call
+ * and result in it that this instance never saw the model make are not
+ * recorded, and neither is a call made before a restart or seen by another
+ * instance. For the result of a tool your server runs, `witnessTools`
+ * records what `execute` returned instead.
  */
 export function witnessMiddleware(log: Log, opts: WitnessMiddlewareOptions = {}): LanguageModelV2Middleware {
-  const seenResults = new Set<string>();
-  const intentByCall = new Map<string, number>();
+  const maxPending = opts.maxPendingCalls ?? DEFAULT_MAX_PENDING_CALLS;
+  if (!Number.isSafeInteger(maxPending) || maxPending < 1) throw new RangeError("maxPendingCalls must be a positive integer");
+  // Call id -> the intent awaiting its result. A Map iterates in insertion
+  // order, so the first key is the oldest; the size never passes maxPending.
+  const pending = new Map<string, PendingCall>();
 
   const recordPromptResults = (prompt: unknown) => {
     if (!Array.isArray(prompt)) return;
+    // The last result the prompt holds for each pending call: a provider
+    // that reuses call ids puts the old call's result earlier in the history.
+    const latest = new Map<string, Record<string, unknown>>();
     for (const msg of prompt as Array<{ role?: string; content?: unknown }>) {
       if (msg?.role !== "tool" || !Array.isArray(msg.content)) continue;
       for (const part of msg.content as Array<Record<string, unknown>>) {
         if (part?.type !== "tool-result" || typeof part.toolCallId !== "string") continue;
-        if (seenResults.has(part.toolCallId)) continue;
-        seenResults.add(part.toolCallId);
-        const output = part.output as { type?: string; value?: unknown } | undefined;
-        const isError = output?.type === "error-text" || output?.type === "error-json";
-        const payload: Record<string, unknown> = {
-          profile: "ai-sdk.model-tool-result/1",
-          tool: part.toolName,
-          tool_call_id: part.toolCallId,
-          intent_index: intentByCall.get(part.toolCallId) ?? null,
-          outcome: isError ? "error" : "ok",
-        };
-        if (isError) payload.error = jsonSafe(output?.value);
-        else if (opts.recordOutputs !== false) payload.output = jsonSafe(output?.value ?? null);
-        log.appendResult(payload);
+        const call = pending.get(part.toolCallId);
+        if (call === undefined || part.toolName !== call.tool) continue;
+        latest.delete(part.toolCallId);
+        latest.set(part.toolCallId, part);
       }
+    }
+    for (const [toolCallId, part] of latest) {
+      const call = pending.get(toolCallId)!;
+      const output = part.output as { type?: string; value?: unknown } | undefined;
+      const isError = output?.type === "error-text" || output?.type === "error-json";
+      const payload: Record<string, unknown> = {
+        profile: "ai-sdk.model-tool-result/1",
+        tool: call.tool,
+        tool_call_id: toolCallId,
+        intent_index: call.intentIndex,
+        outcome: isError ? "error" : "ok",
+      };
+      if (isError) payload.error = jsonSafe(output?.value);
+      else if (opts.recordOutputs !== false) payload.output = jsonSafe(output?.value ?? null);
+      log.appendResult(payload);
+      pending.delete(toolCallId);
     }
   };
 
@@ -200,7 +234,12 @@ export function witnessMiddleware(log: Log, opts: WitnessMiddlewareOptions = {})
       input: parseJson(part.input),
       provider_executed: part.providerExecuted === true,
     });
-    intentByCall.set(part.toolCallId, i);
+    pending.delete(part.toolCallId); // a reused id counts as the newest
+    pending.set(part.toolCallId, { intentIndex: i, tool: part.toolName });
+    if (pending.size > maxPending) {
+      const oldest = pending.keys().next();
+      if (!oldest.done) pending.delete(oldest.value);
+    }
   };
 
   const recordGeneration = (modelId: string, finishReason: unknown, usage: unknown, text: string | undefined, mode: "generate" | "stream") => {
@@ -298,8 +337,10 @@ const GEN_AI_CALLS = new Set(["chat", "generate_content", "text_completion", "in
  * intent and a result leaf, `chat`, `generate_content`, `text_completion`,
  * `invoke_agent`, `invoke_workflow` / `LLM`, `AGENT` spans as one memory
  * leaf (prompts and completions only with `recordPrompt` / `recordText`).
- * An exporter sees a span only once it has ended, so those intents are
- * written after the tool ran and carry `late: true`.
+ *
+ * An exporter sees a span only once it has ended, so every tool intent it
+ * writes (`ai.toolCall` and the others) comes after the tool ran and
+ * carries `late: true`.
  */
 export class WitnessLogSpanExporter {
   constructor(
@@ -322,11 +363,13 @@ export class WitnessLogSpanExporter {
     if (span.name === "ai.toolCall") {
       const tool = str(a["ai.toolCall.name"]);
       const toolCallId = str(a["ai.toolCall.id"]);
+      // An exporter sees the span once it has ended: this intent is written after the tool ran.
       const intentIndex = this.log.appendIntent({
         profile: "ai-sdk.telemetry.tool-call/1",
         tool,
         tool_call_id: toolCallId,
         input: parseJson(a["ai.toolCall.args"]),
+        late: true,
         trace_id: ctx.traceId,
         span_id: ctx.spanId,
       });
