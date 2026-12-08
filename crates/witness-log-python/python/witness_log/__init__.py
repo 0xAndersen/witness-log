@@ -597,6 +597,44 @@ WitnessLog.submit = _submit  # type: ignore[attr-defined]
 WitnessLog.asubmit = _asubmit  # type: ignore[attr-defined]
 
 
+# ------------------------------------------------------------- forgetting
+
+# Objects in this process that keep copies of payloads appended to a log
+# (an adapter's Recorder), by id(log). forget(i) on the log drops their
+# copy too: through 0.7.2 a Recorder kept the bytes of a forgotten leaf in
+# memory, and handed them to dispute_export. A holder keeps its log alive,
+# so the id cannot be reused while the holder exists.
+_payload_holders: Dict[int, "weakref.WeakSet[Any]"] = {}
+
+
+def _hold_payloads(log: Any, holder: Any) -> None:
+    """Have ``holder._forgotten(index)`` called after every
+    ``log.forget(index)``."""
+    if len(_payload_holders) > 1024:
+        for k in [k for k, s in _payload_holders.items() if not s]:
+            del _payload_holders[k]
+    _payload_holders.setdefault(id(log), weakref.WeakSet()).add(holder)
+
+
+def _forgetting(core_forget: Callable[[Any, int], bool]) -> Callable[[Any, int], bool]:
+    @functools.wraps(core_forget)
+    def forget(self: Any, index: int) -> bool:
+        try:
+            return core_forget(self, index)
+        finally:
+            # Also when the core raised: a copy of a payload whose erasure
+            # may have half-happened is not worth keeping.
+            for holder in list(_payload_holders.get(id(self), ())):
+                holder._forgotten(index)
+
+    return forget
+
+
+for _cls in (JournaledLog, WitnessLog):
+    if not hasattr(_cls.forget, "__wrapped__"):  # once, also across a reload
+        _cls.forget = _forgetting(_cls.forget)  # type: ignore[method-assign]
+
+
 # ------------------------------------------------------------------- open
 
 _builtin_open = open

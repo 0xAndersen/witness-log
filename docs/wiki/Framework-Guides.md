@@ -58,7 +58,15 @@ What is common to all of them:
   `journals.recorder(name).payloads`), so a leaf can later be disclosed as
   leaf + payload + salt (`AgentJournals.disclose(i)`,
   `witness_log.profiles.ap2.dispute_export`) or erased
-  (`AgentJournals.forget(i)`).
+  (`AgentJournals.forget(i)`). Forgetting a leaf drops the kept copy,
+  however it is forgotten (`log.forget(i)` too; through 0.7.2 the copy
+  stayed in memory and `dispute_export` could still disclose it), and
+  `dispute_export` refuses a payload for a forgotten leaf. At most
+  `max_payload_bytes` (default 64 MiB) are kept per recorder, oldest
+  dropped first (`payloads_dropped` counts them). For long runs open the
+  journal with `store_payloads=True` (payloads on disk, `0600`, erased by
+  `forget`) and pass `keep_payloads=False`: `dispute_export` then reads
+  payloads from the journal's store.
 - **Tested against the real framework, nightly.** Each adapter has a test
   that imports the installed framework and runs its own tool-calling loop
   with a scripted model; the [`frameworks-live` workflow](Framework-Adapters-CI)

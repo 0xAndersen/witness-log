@@ -40,8 +40,9 @@ adapter never raises; its ``strict=True`` denies the tool call instead.)
 
 Two building blocks are shared by every adapter and usable on their own:
 :class:`Recorder` (the two leaves on one log, payloads kept for later
-disclosure) and :class:`AgentJournals` (one journal per agent identity
-under a directory, with handoff leaves written on both sides).
+disclosure: dropped when their leaf is forgotten, and at most 64 MiB of
+them by default) and :class:`AgentJournals` (one journal per agent
+identity under a directory, with handoff leaves written on both sides).
 """
 
 from __future__ import annotations
@@ -65,7 +66,19 @@ class Recorder:
     ``payloads`` keeps the exact bytes appended, by leaf index, so a leaf
     can later be disclosed (``witness_log.profiles.ap2.dispute_export``
     takes this mapping). Set ``keep_payloads=False`` to not retain them.
+
+    A kept payload is dropped when its leaf is forgotten, however that
+    happens (``log.forget(i)``, :meth:`forget`, ``AgentJournals.forget``):
+    through 0.7.2 the bytes of a forgotten leaf stayed in memory and could
+    still be disclosed. And at most ``max_payload_bytes`` (default 64 MiB)
+    are kept: past that the oldest are dropped and counted in
+    ``payloads_dropped`` (``None`` lifts the cap). For a long run, open the
+    journal with ``store_payloads=True`` (payloads on disk, 0600, erased by
+    ``forget``) and pass ``keep_payloads=False``: ``dispute_export`` reads a
+    payload from the journal's store when the mapping has none.
     """
+
+    DEFAULT_MAX_PAYLOAD_BYTES = 64 << 20
 
     def __init__(
         self,
@@ -74,13 +87,43 @@ class Recorder:
         record_output: bool = True,
         raise_on_error: bool = False,
         keep_payloads: bool = True,
+        max_payload_bytes: Optional[int] = DEFAULT_MAX_PAYLOAD_BYTES,
     ) -> None:
         self.log = log
         self.record_output = record_output
         self.raise_on_error = raise_on_error
         self.keep_payloads = keep_payloads
+        self.max_payload_bytes = max_payload_bytes
         self.errors: List[str] = []
         self.payloads: Dict[int, bytes] = {}
+        self.payloads_dropped = 0
+        self._kept_bytes = 0
+        self._payload_lock = threading.Lock()
+        witness_log._hold_payloads(log, self)
+
+    def _keep(self, index: int, data: bytes) -> None:
+        with self._payload_lock:
+            old = self.payloads.pop(index, None)
+            self._kept_bytes += len(data) - (len(old) if old is not None else 0)
+            self.payloads[index] = data
+            cap = self.max_payload_bytes
+            while cap is not None and self._kept_bytes > cap and self.payloads:
+                self._kept_bytes -= len(self.payloads.pop(next(iter(self.payloads))))
+                self.payloads_dropped += 1
+
+    def _forgotten(self, index: int) -> None:
+        """Called after ``forget(index)`` on the log: drop the copy."""
+        with self._payload_lock:
+            old = self.payloads.pop(int(index), None)
+            if old is not None:
+                self._kept_bytes -= len(old)
+
+    def forget(self, index: int) -> bool:
+        """``log.forget(index)``, and the kept payload goes with it."""
+        try:
+            return bool(self.log.forget(index))
+        finally:
+            self._forgotten(index)
 
     def _append(self, kind: str, payload: dict) -> Optional[int]:
         try:
@@ -88,7 +131,7 @@ class Recorder:
             data = witness_log.canonical_json(payload)
             idx = fn(data)
             if self.keep_payloads:
-                self.payloads[idx] = data
+                self._keep(idx, data)
             return idx
         except Exception as e:  # noqa: BLE001 -- never break the agent unless asked
             self.errors.append(f"{kind}: {type(e).__name__}: {e}")
@@ -282,19 +325,16 @@ class AgentJournals:
         agent = self._one(agent)
         log = self.log(agent)
         log.sync()
-        leaves = json.loads(log.leaves_json())
-        if not 0 <= index < len(leaves):
-            raise IndexError(f"leaf {index} is not in {agent}'s journal (tree size {len(leaves)})")
+        leaf = log.leaf_json(index) if index >= 0 else None
+        if leaf is None:
+            raise IndexError(f"leaf {index} is not in {agent}'s journal (tree size {log.tree_size()})")
         salts = _disclose.read_salts(self.path(agent))
-        return _disclose.disclosure(leaves[index], self.recorder(agent).payloads.get(index), salts.get(index))
+        return _disclose.disclosure(json.loads(leaf), self.recorder(agent).payloads.get(index), salts.get(index))
 
     def forget(self, index: int, agent: Optional[str] = None) -> bool:
         """Erase one leaf's content (``JournaledLog.forget``) and drop the
         kept payload. True if something was erased."""
-        agent = self._one(agent)
-        ok = self.log(agent).forget(index)
-        self.recorder(agent).payloads.pop(index, None)
-        return ok
+        return self.recorder(self._one(agent)).forget(index)
 
     def close(self) -> None:
         with self._lock:

@@ -626,6 +626,15 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def _forgotten(leaves: Sequence[Mapping[str, Any]], log: Any = None) -> set:
+    """Indices a redaction marker names: in the dossier's leaves and, when
+    the dossier given may be older than the log, in the log's own."""
+    out = {int(l["redacted_index"]) for l in leaves if l.get("redacted_index") is not None}
+    if log is not None and callable(getattr(log, "leaves_json", None)):
+        out |= {int(l["redacted_index"]) for l in json.loads(log.leaves_json()) if l.get("redacted_index") is not None}
+    return out
+
+
 def _disclose_settlement(rec: Dict[str, Any], leaf: Mapping[str, Any], opening: Optional[Mapping[str, Any]]) -> None:
     """Add a receipt's settlement to its disclosure record when the kept
     opening recomputes the commitment in the leaf's proof."""
@@ -663,9 +672,12 @@ def dispute_export(
 
     Payloads are not stored in a journal (only their salted hashes are), so
     they come from the caller: ``payloads`` maps leaf index to the exact
-    bytes appended (the adapters keep these; see ``Recorder.payloads``).
-    Salts are read from ``<journal_path>.salts``; a forgotten leaf has none
-    and is disclosed as the bare leaf.
+    bytes appended (the adapters keep these; see ``Recorder.payloads``),
+    or, for an index it lacks, the journal's payload store
+    (``open(..., store_payloads=True)``). Salts are read from
+    ``<journal_path>.salts``; a forgotten leaf has none and is disclosed as
+    the bare leaf. A payload for a forgotten leaf is refused
+    (``ValueError``): erasure must not be undone by a copy kept elsewhere.
 
     A receipt (0.7.3+) is disclosed with the settlement and nonce
     :func:`record_receipt` kept (``<journal_path>.receipts``):
@@ -679,11 +691,20 @@ def dispute_export(
     salts = _disclose.read_salts(journal_path) if journal_path else {}
     openings = read_openings(journal_path or _log_path(log), log)
     payloads = payloads or {}
+    forgotten = _forgotten(doc["leaves"], log if dossier_json is not None else None)
     discl = []
     for i in sorted(set(int(i) for i in indices)):
         if i not in leaves:
             raise IndexError(f"leaf {i} is not in the dossier (tree size {len(leaves)})")
-        rec = _disclose.disclosure(leaves[i], payloads.get(i), salts.get(i))
+        payload = payloads.get(i)
+        if payload is None and callable(getattr(log, "payload", None)):
+            payload = log.payload(i)  # the journal's own store (open(..., store_payloads=True))
+        if payload is not None and i in forgotten:
+            raise ValueError(
+                f"leaf {i} was forgotten (its salt is erased); refusing to put its payload in a dispute bundle. "
+                f"Leave index {i} out, or drop it from `payloads`"
+            )
+        rec = _disclose.disclosure(leaves[i], payload, salts.get(i))
         _disclose_settlement(rec, leaves[i], openings.get(i))
         discl.append(rec)
 
