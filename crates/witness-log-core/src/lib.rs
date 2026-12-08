@@ -156,6 +156,7 @@ pub mod errors;
 pub mod identity;
 pub mod journal;
 pub mod leaf;
+pub mod lockfile;
 pub mod log;
 pub mod merkle;
 #[doc(hidden)]

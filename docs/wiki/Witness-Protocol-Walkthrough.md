@@ -180,8 +180,9 @@ brand-new witness and produces exactly this failure. See
 ## Invariant 2: one memory per key
 
 Two witness processes serving one state directory would race on the memory.
-`witness.lock` prevents it; a stale lock from a dead PID is reclaimed on
-Linux with one log line. Run many witnesses on one host with `fleet.py`
+`witness.lock`, held with an OS lock while the witness runs, prevents it,
+whatever PID it names (in containers every witness is PID 1); a lock left
+by a crash is taken over with one log line. Run many witnesses on one host with `fleet.py`
 (one directory each), never two on one directory.
 
 ## Open enrollment

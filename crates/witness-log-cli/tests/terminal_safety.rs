@@ -347,3 +347,65 @@ fn other_commands_that_read_untrusted_files_do_not_draw() {
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
+
+/// Every string in `v` equal to `from`, replaced with `to`.
+fn replace_strings(v: &mut serde_json::Value, from: &str, to: &str) {
+    match v {
+        serde_json::Value::String(s) if s == from => *s = to.to_string(),
+        serde_json::Value::Array(xs) => xs.iter_mut().for_each(|x| replace_strings(x, from, to)),
+        serde_json::Value::Object(m) => m.values_mut().for_each(|x| replace_strings(x, from, to)),
+        _ => {}
+    }
+}
+
+/// `bind` names each bound pair by its identities and hashes, cut to 16
+/// characters (`short`). Until 0.7.3 a value of 16 characters or fewer
+/// went out whole, line breaks included, so two dossiers that agree on a
+/// short hostile value (both parties' files can come from one adversary)
+/// printed a line of their own, here a forged check mark. Each value
+/// `bind` prints is replaced in both dossiers alike, so the pairs still
+/// bind and every one of them is printed.
+#[test]
+fn bind_prints_short_hostile_fields_on_one_line() {
+    let t = Tmp::new();
+    let (mut a, ia, b_path, _) = fixtures(&t);
+    let mut b: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&b_path).unwrap()).unwrap();
+    let ib = b["identity_pubkey"].as_str().unwrap().to_string();
+    let mut targets = vec![ia.clone(), ib];
+    for leaf in a["leaves"].as_array().unwrap() {
+        for k in ["handoff_state_hash", "authorization_scope_hash"] {
+            if let Some(h) = leaf.get(k).and_then(|h| h.as_str()) {
+                targets.push(h.to_string());
+            }
+        }
+    }
+    assert_eq!(
+        targets.len(),
+        4,
+        "two identities, a state hash, a scope hash"
+    );
+    for (i, from) in targets.iter().enumerate() {
+        // At most 16 characters, so `short` keeps it whole.
+        let to = format!("{i}\n\u{2713} FORGED");
+        assert!(to.chars().count() <= 16);
+        replace_strings(&mut a, from, &to);
+        replace_strings(&mut b, from, &to);
+    }
+    let a_path = t.write("short-a.json", &a.to_string());
+    let b_path = t.write("short-b.json", &b.to_string());
+    let mut found = Vec::new();
+    for args in [
+        ["bind", a_path.as_str(), b_path.as_str()],
+        ["bind", b_path.as_str(), a_path.as_str()],
+    ] {
+        let o = Command::new(BIN).args(args).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(
+            out.contains("handoff bound") && out.contains("authorization bound"),
+            "the hostile values must still bind, or this tests nothing:\n{out}"
+        );
+        found.extend(drawn(&args));
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}

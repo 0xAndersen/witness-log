@@ -114,9 +114,10 @@ the tree.* An append that did not finish never happened, and the Merkle
 root agrees.
 
 **The lock.** `create` and `resume` take `agent.jsonl.lock`, which records
-the owning PID and a random token. A second process gets
-`io::ErrorKind::WouldBlock`-style failure. On Linux the lock is checked
-against `/proc`: a lock whose PID is dead is taken over with one log line.
+the owning PID and a random token, and holds an OS lock on it (`flock`,
+`LockFileEx`) while the journal is open. A second handle gets
+`io::ErrorKind::AlreadyExists`, whatever PID the file names. A lock left by
+a crash is held by nobody and is taken over by the next `resume`.
 This exists because the worst thing that can happen to a log is two honest
 writers forking it; witnesses would then record your identity as having
 equivocated, and that is unrecoverable by design.

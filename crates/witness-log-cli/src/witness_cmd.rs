@@ -10,14 +10,19 @@
 //!    authority) and the client gets a 500, never a cosignature. A
 //!    witness that cosigns, crashes and restarts with older state can be
 //!    walked onto a fork -- this is the one bug a witness must not have.
-//! 2. **One process per state directory.** A lock file stops two
-//!    witnesses sharing state (each would hold its own in-memory view
-//!    and could cosign two forks between them).
+//! 2. **One process per state directory.** A lock file, held with an OS
+//!    lock for the life of the process, stops two witnesses sharing state
+//!    (each would hold its own in-memory view and could cosign two forks
+//!    between them), whatever PIDs they have. And `witness.json` records
+//!    how far the key has cosigned, so a key started next to an older
+//!    `logs/` is refused.
 //! 3. **Serialized decisions.** All add-checkpoint handling runs under one
 //!    mutex, so reading a log's record, the size check and the persist are
 //!    atomic (spec: "to prevent a rollback race").
 //! 4. **Bounded everything.** See `http.rs` for request limits; open
-//!    enrollment is capped in total logs and per-client rate. Records are
+//!    enrollment is capped in total logs and per-client rate, `evidence/`
+//!    in bytes, files and per-client rate, and the state disk keeps a
+//!    reserve for logs already enrolled (`witness_limits.rs`). Records are
 //!    read on demand with a bounded cache (`witness_store.rs`), so startup
 //!    time and memory do not grow with the number of logs witnessed.
 //!
@@ -31,14 +36,12 @@
 //!   witness.lock   held while serving
 
 use crate::http::{self, Request, Response};
+use crate::witness_limits::{self, EvidenceLimits, EvidenceStore, Health, RateLimit, Reserve};
 use crate::witness_store::{persist_record, record_path, LogStore, DEFAULT_CACHE_CAPACITY};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -56,9 +59,33 @@ const USAGE: &str = "usage:
       --json  print one JSON object (identity hex, c2sp vkey, org, data dir) and nothing else on stdout
   witness-log witness serve <dir> [--listen 127.0.0.1:7380] [--open-enrollment]
                                   [--max-logs 100000] [--max-conns 256] [--max-conns-per-ip 16]
-                                  [--enroll-rate 600]
-      Behind a reverse proxy every client shares the proxy's address:
-      raise --max-conns-per-ip and --enroll-rate to match.
+                                  [--enroll-rate 600] [--evidence-rate 60]
+                                  [--trusted-proxy CIDR]... [--client-ip-header x-forwarded-for]
+                                  [--max-evidence-mib 64] [--max-evidence-files 10000]
+                                  [--min-free-mib 64] [--min-free-inodes 4096]
+                                  [--i-restored-from-backup-and-accept-the-risk]
+      Per client: --max-conns-per-ip connections (an IPv6 client is its /64);
+      --enroll-rate new logs and --evidence-rate kept equivocation proofs a
+      minute (an IPv6 client is its /48 for these).
+      Behind a reverse proxy, name the address range it connects from with
+      --trusted-proxy (repeatable, e.g. 10.0.0.0/8 or fdaa::/16). Only from those
+      peers, the client is taken from the rightmost X-Forwarded-For address that
+      is not itself in a trusted range, or from Fly-Client-IP with
+      --client-ip-header fly-client-ip; a missing or unparsable header leaves
+      the proxy's own address. Headers from any other peer are ignored. Without
+      --trusted-proxy every client behind a proxy shares the proxy's address,
+      and only raising --max-conns-per-ip and --enroll-rate lets them all in.
+      Disk: evidence/ keeps at most --max-evidence-mib and --max-evidence-files
+      (0 keeps none). With less than --min-free-mib or --min-free-inodes free on
+      the state disk, new logs (503) and new evidence are refused while logs
+      already enrolled keep advancing (0 turns a check off). GET /health answers
+      503 with the reason then, and after a failed state write until one
+      succeeds; GET / answers 200 while the process serves.
+      witness.json records how far this key has cosigned; serve refuses to start
+      when logs/ is behind that (a key copied or restored without its memory,
+      which would let it cosign a second history of a log). Only an operator
+      certain no log can be shown another history starts it once with
+      --i-restored-from-backup-and-accept-the-risk.
   witness-log witness add-log <dir> <origin> <log-vkey>
   witness-log witness info <http://witness-url>
   witness-log witness submit <journal> --directory <witnesses.json> [--out dossier.json]
@@ -90,6 +117,68 @@ struct WitnessConfig {
     /// Absent in directories initialised before 0.3.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pubkey_hex: Option<String>,
+    /// How far this key has cosigned, as `serve` last wrote it (after the
+    /// records it describes were persisted). `serve` refuses to start when
+    /// `logs/` holds less than this: a key copied or restored without its
+    /// memory. Absent until the first cosignature after 0.7.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cosigned: Option<CosignMark>,
+}
+
+/// A high-water mark of this key's cosignatures, kept in `witness.json`
+/// because that file goes wherever the key goes (`serve` needs both).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+struct CosignMark {
+    /// Log records `logs/` held at the last cosignature. Records are never
+    /// removed, so `logs/` must hold at least this many.
+    logs: u64,
+    /// The last log cosigned, and the size and root it was cosigned at:
+    /// its record must be at that size with that root, or larger.
+    last_origin: String,
+    last_size: u64,
+    last_root: String,
+    last_unix: u64,
+}
+
+/// The `serve` flag that starts a witness whose `logs/` is behind what
+/// `witness.json` says its key cosigned.
+const ACCEPT_RESTORED_STATE: &str = "--i-restored-from-backup-and-accept-the-risk";
+
+/// Whether `logs` holds at least what `mark` says this key cosigned. `Err`
+/// says what is missing. An unreadable record is not judged here: the
+/// request path refuses that log on its own.
+fn check_memory(mark: &CosignMark, logs: &mut LogStore) -> Result<(), String> {
+    let held = logs.count() as u64;
+    if held < mark.logs {
+        return Err(format!(
+            "logs/ holds {held} log record{}, but this witness had cosigned for {} logs",
+            if held == 1 { "" } else { "s" },
+            mark.logs
+        ));
+    }
+    let origin = &mark.last_origin;
+    match logs.get(origin) {
+        Ok(Some(k)) if k.tree_size > mark.last_size => Ok(()),
+        Ok(Some(k))
+            if k.tree_size == mark.last_size
+                && hex::encode(k.root_hash).eq_ignore_ascii_case(&mark.last_root) =>
+        {
+            Ok(())
+        }
+        Ok(Some(k)) => Err(format!(
+            "the record for {origin} is at size {} (root {}), but this witness last cosigned \
+             it at size {} (root {})",
+            k.tree_size,
+            hex::encode(k.root_hash),
+            mark.last_size,
+            mark.last_root
+        )),
+        Ok(None) => Err(format!(
+            "logs/ has no record for {origin}, which this witness last cosigned at size {}",
+            mark.last_size
+        )),
+        Err(_) => Ok(()),
+    }
 }
 
 fn usage_err(msg: &str) -> ExitCode {
@@ -175,7 +264,7 @@ fn cmd_verify_evidence(args: &[String]) -> ExitCode {
     }
 }
 
-fn now_s() -> u64 {
+pub(crate) fn now_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -265,13 +354,24 @@ fn atomic_write_mode(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()>
     Ok(())
 }
 
+/// Read a 32-byte hex seed file (`witness.key`, `fleet.key`). The file's
+/// text, the decoded bytes and the seed are all wiped when dropped; only
+/// the `SigningKey` built from the result (which wipes itself) remains.
+pub(crate) fn read_seed_file(p: &Path) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
+    use zeroize::Zeroizing;
+    let text = Zeroizing::new(fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?);
+    let bad = || format!("{}: not a 32-byte hex seed", p.display());
+    let bytes = Zeroizing::new(hex::decode(text.trim()).map_err(|_| bad())?);
+    if bytes.len() != 32 {
+        return Err(bad());
+    }
+    let mut seed = Zeroizing::new([0u8; 32]);
+    seed.copy_from_slice(&bytes);
+    Ok(seed)
+}
+
 fn load_key(dir: &Path) -> Result<SigningKey, String> {
-    let p = dir.join("witness.key");
-    let s = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let seed: [u8; 32] = hex::decode(s.trim())
-        .ok()
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| format!("{}: not a 32-byte hex seed", p.display()))?;
+    let seed = read_seed_file(&dir.join("witness.key"))?;
     Ok(SigningKey::from_bytes(&seed))
 }
 
@@ -346,6 +446,7 @@ fn cmd_init(args: &[String]) -> ExitCode {
         public_url: flag(args, "--url").unwrap_or_else(|| "http://127.0.0.1:7380".into()),
         compute_provider: flag(args, "--compute"),
         pubkey_hex: Some(hex::encode(key.verifying_key().to_bytes())),
+        cosigned: None,
     };
     let key_hex = zeroize::Zeroizing::new(hex::encode(key.to_bytes()));
     let wrote = atomic_write(&dir.join("witness.key"), key_hex.as_bytes()).and_then(|_| {
@@ -409,6 +510,41 @@ fn cmd_add_log(args: &[String]) -> ExitCode {
     if vk.name != **origin {
         return usage_err("witness add-log: vkey name must equal the origin");
     }
+    // A canonical origin names its own key: a record holding any other
+    // key would refuse every checkpoint the log signs (403), and open
+    // enrollment never replaces an existing record.
+    if let Some(named) = witness_log_core::c2sp::identity_from_canonical_origin(origin) {
+        let expected = VerifierKey::for_ed25519(origin, &named);
+        if vk != expected {
+            eprintln!(
+                "witness add-log: {origin} is a canonical origin, so it names its own key \
+                 ({}), and the vkey given is not that key's. Refusing to record it: this \
+                 witness would refuse every checkpoint the log signs. The vkey for this \
+                 origin is:\n  {}",
+                hex::encode(named.to_bytes()),
+                expected.encode()
+            );
+            return ExitCode::from(2);
+        }
+    }
+    if !dir.join("witness.key").exists() {
+        return usage_err("witness add-log: <dir> is not an initialised witness");
+    }
+    // The witness's lock, as `serve` takes it: a running witness can
+    // enroll this origin itself (open enrollment) between the check below
+    // and the write, and the write would replace that record with size 0,
+    // a rollback.
+    let _lock = match acquire_lock(&dir) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!(
+                "witness add-log: {e}\n  add-log writes the witness's state: stop `witness \
+                 serve` for {}, add the log, then start it again.",
+                dir.display()
+            );
+            return ExitCode::from(1);
+        }
+    };
     let path = record_path(&dir, origin);
     if path.exists() {
         eprintln!("{origin}: already witnessed; refusing to reset its state (that would allow a rollback)");
@@ -419,17 +555,9 @@ fn cmd_add_log(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     let k = KnownLog::new(origin, vk);
-    if !dir.join("witness.key").exists() {
-        return usage_err("witness add-log: <dir> is not an initialised witness");
-    }
     match persist_record(&dir, &k) {
         Ok(()) => {
-            // `serve` reads records on demand, so a running witness picks
-            // this up on the first request for the origin. Its `GET /` log
-            // count includes it from the next start.
-            eprintln!(
-                "added {origin}; a running witness reads it on the next request for this log"
-            );
+            eprintln!("added {origin}; the witness serves it from its next start");
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -441,29 +569,24 @@ fn cmd_add_log(args: &[String]) -> ExitCode {
 
 // ----------------------------------------------------------------- serve
 
-pub(crate) struct Lock(PathBuf);
+/// A state directory's lock file, held with an OS lock for the life of the
+/// process ([`witness_log_core::lockfile`]): the kernel releases it however
+/// the process ends, so a lock file nobody holds was left by a process that
+/// is gone, and one that is held belongs to a running process whatever PID
+/// it names (in a container every witness is PID 1).
+pub(crate) struct Lock(witness_log_core::lockfile::LockFile);
 impl Lock {
-    /// True while the lock file still names this process. Checked before
-    /// every cosignature: if a racing process removed and replaced our
-    /// lock (two restarts after a crash), we find out before signing
+    /// True while the lock file still carries this process's random token.
+    /// Checked before every cosignature: if the file was deleted and
+    /// another process took the directory, we find out before signing
     /// anything, not after two witnesses diverged.
     pub(crate) fn still_ours(&self) -> bool {
-        fs::read_to_string(&self.0)
-            .map(|s| s.trim() == std::process::id().to_string())
-            .unwrap_or(false)
+        self.0.still_ours()
     }
-}
-impl Lock {
-    /// Remove the lock file if it is still ours. Idempotent.
+    /// Remove the lock file if it is still ours. Idempotent; the OS lock
+    /// goes when the process exits.
     pub(crate) fn release(&self) {
-        if self.still_ours() {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-}
-impl Drop for Lock {
-    fn drop(&mut self) {
-        self.release();
+        self.0.release();
     }
 }
 
@@ -476,11 +599,14 @@ impl Drop for Lock {
 #[cfg(unix)]
 fn stop_cleanly_on_signal(server: Arc<Mutex<Server>>) {
     on_stop_signal(move |sig| {
-        let s = server.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
         eprintln!(
             "witness stopping on signal {sig}: {} cosigned since start",
             s.cosigned
         );
+        if s.mark_pending {
+            s.write_mark();
+        }
         s.lock.release();
     });
 }
@@ -508,117 +634,56 @@ pub(crate) fn on_stop_signal(stop: impl FnOnce(i32) + Send + 'static) {
     }
 }
 
-/// Whether `pid` names a running process: `Some(false)` only when we are
-/// sure it does not. PID reuse can make a dead holder look alive, which
-/// fails safe (the operator removes the lock); the reverse cannot happen.
-fn process_alive(pid: &str) -> Option<bool> {
-    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Some(Path::new(&format!("/proc/{pid}")).exists())
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        let out = std::process::Command::new("kill")
-            .args(["-0", pid])
-            .output()
-            .ok()?;
-        if out.status.success() {
-            return Some(true);
-        }
-        let err = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
-        // EPERM means it exists but belongs to someone else: alive.
-        if err.contains("no such process") {
-            Some(false)
-        } else {
-            Some(true)
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
-}
-
-fn acquire_lock(dir: &Path) -> Result<Lock, String> {
+pub(crate) fn acquire_lock(dir: &Path) -> Result<Lock, String> {
     acquire_lock_at(
         &dir.join("witness.lock"),
-        "witness",
         "Two witnesses on one state directory could cosign two forks.",
     )
 }
 
-/// Take the lock file `p` for this process. `what` names the process kind
-/// ("witness") and `why` says what two holders could do, for the messages.
-pub(crate) fn acquire_lock_at(p: &Path, what: &str, why: &str) -> Result<Lock, String> {
-    let p = p.to_path_buf();
+/// Take the lock file `p` for this process, for as long as it runs. `why`
+/// says what two holders could do, for the refusal.
+///
+/// Through 0.7.2 the file held only a PID, and a lock naming this
+/// process's own PID was taken for a leftover: in containers, where every
+/// witness is PID 1, two witnesses on one volume each removed the other's
+/// lock and both served, and one key cosigned two forks at one size. Now a
+/// lock is stale only when no process holds its OS lock, whatever PID it
+/// names.
+pub(crate) fn acquire_lock_at(p: &Path, why: &str) -> Result<Lock, String> {
+    use witness_log_core::lockfile::{LockError, LockFile};
     let file_name = p
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    for _ in 0..2 {
-        match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-            Ok(mut f) => {
-                let _ = writeln!(f, "{}", std::process::id());
-                let _ = f.sync_all();
-                let lock = Lock(p.clone());
-                // Two processes restarting over the same stale lock can
-                // both "take it over" within microseconds. Settle, then
-                // confirm we still hold it, BEFORE loading state or serving:
-                // the loser exits having signed nothing.
-                std::thread::sleep(Duration::from_millis(250));
-                if !lock.still_ours() {
-                    std::mem::forget(lock);
-                    return Err(format!(
-                        "{}: lost a race for the lock to another {what} process",
-                        p.display()
-                    ));
-                }
-                return Ok(lock);
+    match LockFile::acquire(p) {
+        Ok(a) => {
+            if let Some(pid) = a.stale_pid {
+                let pid = if pid.is_empty() { "?".to_string() } else { pid };
+                eprintln!(
+                    "taking over a stale {file_name} left by pid {pid}: no running process holds \
+                     it (the previous run was killed or crashed)"
+                );
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let pid = fs::read_to_string(&p).unwrap_or_default();
-                let pid = pid.trim();
-                // Tell a crashed holder from a live one where the OS lets
-                // us; anywhere else, fail safe and ask the operator.
-                //
-                // A lock naming OUR OWN pid cannot be held by a live
-                // witness: we have not taken it yet. It was left by an
-                // earlier process that had the same pid -- always the case
-                // in a container (the witness is pid 1 on every start, so
-                // `docker kill` + `start` refused forever) and possible on
-                // a host after a reboot.
-                let own = pid == std::process::id().to_string();
-                if own || process_alive(pid) == Some(false) {
-                    // Narrow the race with another restarting process: only
-                    // remove the file if it still names the dead pid.
-                    let again = fs::read_to_string(&p).unwrap_or_default();
-                    if again.trim() == pid {
-                        if own {
-                            eprintln!(
-                                "removing stale {file_name} naming pid {pid}, this process's own pid \
-                                 (left by an earlier run with the same pid, e.g. pid 1 in a container)"
-                            );
-                        } else {
-                            eprintln!(
-                                "removing stale {file_name} left by pid {pid}, which is no longer running"
-                            );
-                        }
-                        let _ = fs::remove_file(&p);
-                    }
-                    continue;
-                }
-                return Err(format!(
-                    "{} is held by pid {pid}. {why} If that process is gone, delete the lock file.",
+            if !a.lock.os_locked() {
+                eprintln!(
+                    "warning: {} is on a filesystem without file locks; if this process is \
+                     killed, delete the lock file by hand before starting again",
                     p.display()
-                ));
+                );
             }
-            Err(e) => return Err(format!("{}: {e}", p.display())),
+            Ok(Lock(a.lock))
         }
+        Err(e @ LockError::Held { .. }) => Err(format!(
+            "{} is {e}. {why} Refusing to start; stop the other process first.",
+            p.display()
+        )),
+        Err(e @ LockError::Unverifiable { .. }) => Err(format!(
+            "{} was {e}. {why} If no process is using this directory, delete the lock file.",
+            p.display()
+        )),
+        Err(LockError::Io(e)) => Err(format!("{}: {e}", p.display())),
     }
-    Err(format!("{}: could not acquire lock", p.display()))
 }
 
 struct Server {
@@ -631,12 +696,60 @@ struct Server {
     logs: LogStore,
     open_enrollment: bool,
     max_logs: usize,
-    /// Per-client enrollment rate limit: (window start, count).
-    enroll_rate: HashMap<IpAddr, (Instant, usize)>,
-    enroll_per_minute: usize,
+    /// Per-client enrollment rate limit (`--enroll-rate`).
+    enroll_rate: RateLimit,
+    /// `evidence/`, capped and rate-limited.
+    evidence: EvidenceStore,
+    /// Free space and inodes kept for logs already enrolled.
+    reserve: Reserve,
+    /// What `GET /health` reports; shared with the route outside the mutex.
+    health: Arc<Health>,
     started: u64,
     cosigned: u64,
     refused_forks: u64,
+    /// When `witness.json`'s cosign mark was last written, and whether the
+    /// one in `cfg` is newer than that.
+    mark_written: Option<Instant>,
+    mark_pending: bool,
+}
+
+impl Server {
+    /// Record a cosignature in `cfg`'s mark, and write `witness.json` at
+    /// most once a second (and on a clean stop). A mark that lags is safe:
+    /// it only ever says less than the records on disk hold.
+    fn note_cosignature(&mut self, origin: &str, size: u64, root: &[u8; 32]) {
+        self.cfg.cosigned = Some(CosignMark {
+            logs: self.logs.count() as u64,
+            last_origin: origin.to_string(),
+            last_size: size,
+            last_root: hex::encode(root),
+            last_unix: now_s(),
+        });
+        self.mark_pending = true;
+        if self
+            .mark_written
+            .map_or(true, |t| t.elapsed() >= Duration::from_secs(1))
+        {
+            self.write_mark();
+        }
+    }
+
+    /// Write `witness.json` with the current mark. A failure is reported
+    /// and retried with the next cosignature; it never withholds one (the
+    /// records are the authority, the mark only a tripwire).
+    fn write_mark(&mut self) {
+        self.mark_written = Some(Instant::now());
+        let res = serde_json::to_vec_pretty(&self.cfg)
+            .map_err(std::io::Error::other)
+            .and_then(|json| atomic_write(&self.dir.join("witness.json"), &json));
+        match res {
+            Ok(()) => self.mark_pending = false,
+            Err(e) => eprintln!(
+                "could not record the cosign mark in {}: {e}",
+                self.dir.join("witness.json").display()
+            ),
+        }
+    }
 }
 
 /// Default new-log enrollments per client IP per minute. Generous on
@@ -676,6 +789,53 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     let enroll_per_minute = match parse_n("--enroll-rate", DEFAULT_ENROLL_PER_MINUTE) {
         Ok(n) => n,
         Err(c) => return c,
+    };
+    // Disk limits: 0 is allowed (turns the check off, or keeps no evidence).
+    let parse_u64 = |f: &str, d: u64| -> Result<u64, ExitCode> {
+        match flag(args, f) {
+            None => Ok(d),
+            Some(v) => v
+                .parse()
+                .map_err(|_| usage_err(&format!("{f}: expected a non-negative integer"))),
+        }
+    };
+    macro_rules! or_exit {
+        ($e:expr) => {
+            match $e {
+                Ok(v) => v,
+                Err(c) => return c,
+            }
+        };
+    }
+    let evidence_limits = EvidenceLimits {
+        max_bytes: or_exit!(parse_u64(
+            "--max-evidence-mib",
+            witness_limits::DEFAULT_MAX_EVIDENCE_MIB
+        ))
+        .saturating_mul(1024 * 1024),
+        max_files: or_exit!(parse_u64(
+            "--max-evidence-files",
+            witness_limits::DEFAULT_MAX_EVIDENCE_FILES
+        )),
+        per_minute: or_exit!(parse_n(
+            "--evidence-rate",
+            witness_limits::DEFAULT_EVIDENCE_PER_MINUTE
+        )),
+    };
+    let reserve = Reserve {
+        min_free_bytes: or_exit!(parse_u64(
+            "--min-free-mib",
+            witness_limits::DEFAULT_MIN_FREE_MIB
+        ))
+        .saturating_mul(1024 * 1024),
+        min_free_inodes: or_exit!(parse_u64(
+            "--min-free-inodes",
+            witness_limits::DEFAULT_MIN_FREE_INODES
+        )),
+    };
+    let trust = match proxy_trust(args) {
+        Ok(t) => t,
+        Err(e) => return usage_err(&format!("witness serve: {e}")),
     };
     let (cfg, key) = match (load_config(&dir), load_key(&dir)) {
         (Ok(c), Ok(k)) => (c, k),
@@ -723,13 +883,42 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     };
     // Lists logs/ by name only. Records are read when a request for their
     // origin arrives; an unreadable one fails that request closed.
-    let logs = match LogStore::open(&dir, DEFAULT_CACHE_CAPACITY) {
+    let mut logs = match LogStore::open(&dir, DEFAULT_CACHE_CAPACITY) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("refusing to start: {e}");
             return ExitCode::from(1);
         }
     };
+    // A key copied or restored without its memory: witness.json (which
+    // goes wherever the key goes) says how far this key has cosigned, and
+    // logs/ holds less. Serving would let a log this key already cosigned
+    // be walked onto a fork. One record read, at start only.
+    if let Some(mark) = &cfg.cosigned {
+        if let Err(why) = check_memory(mark, &mut logs) {
+            if args.iter().any(|a| a == ACCEPT_RESTORED_STATE) {
+                eprintln!(
+                    "WARNING: {why}. Serving anyway ({ACCEPT_RESTORED_STATE}). Any log this key \
+                     cosigned beyond what logs/ holds can now be cosigned on a fork, and the \
+                     key would be recorded as equivocating."
+                );
+            } else {
+                eprintln!(
+                    "{}: refusing to serve: {why}. logs/ is behind this key's own history: it was \
+                     restored from an older backup, copied without the key's memory, or records \
+                     were deleted. Serving now could cosign a second history of a log this key \
+                     already cosigned, and the key would be recorded as equivocating, for good. \
+                     Restore logs/ from a snapshot taken after the last cosignature (with \
+                     witness.key and witness.json from the same snapshot), or retire this key and \
+                     `init` a new witness. Only if you are certain no log can be shown a \
+                     different history than this key cosigned, start once with \
+                     {ACCEPT_RESTORED_STATE}.",
+                    dir.display()
+                );
+                return ExitCode::from(1);
+            }
+        }
+    }
     let listener = match std::net::TcpListener::bind(&listen) {
         Ok(l) => l,
         Err(e) => {
@@ -742,42 +931,97 @@ fn cmd_serve(args: &[String]) -> ExitCode {
         .map(|a| a.to_string())
         .unwrap_or(listen);
     eprintln!(
-        "witness {} listening on http://{bound} ({} logs, open enrollment: {})",
+        "witness {} listening on http://{bound} ({} logs, open enrollment: {}{})",
         cfg.key_name,
         logs.count(),
         if args.iter().any(|a| a == "--open-enrollment") {
             "on"
         } else {
             "off"
+        },
+        if trust.ranges.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", clients named by {} from {}",
+                match trust.header {
+                    http::ClientIpHeader::XForwardedFor => "X-Forwarded-For",
+                    http::ClientIpHeader::FlyClientIp => "Fly-Client-IP",
+                },
+                trust
+                    .ranges
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
         }
     );
+    let health = Arc::new(Health::new(&dir, reserve));
+    if let Some(why) = health.degraded() {
+        eprintln!("warning: degraded at start: {why}");
+    }
     let server = Arc::new(Mutex::new(Server {
         lock,
         refused_unproven: 0,
+        evidence: EvidenceStore::open(&dir, evidence_limits, reserve),
         dir,
         cfg,
         key,
         logs,
         open_enrollment: args.iter().any(|a| a == "--open-enrollment"),
         max_logs,
-        enroll_rate: HashMap::new(),
-        enroll_per_minute,
+        enroll_rate: RateLimit::new(enroll_per_minute),
+        reserve,
+        health: health.clone(),
         started: now_s(),
         cosigned: 0,
         refused_forks: 0,
+        mark_written: None,
+        mark_pending: false,
     }));
     #[cfg(unix)]
     stop_cleanly_on_signal(server.clone());
-    let handler = Arc::new(move |req: &Request| route(&server, req));
-    http::serve(listener, max_conns, max_per_ip, handler);
+    let handler = Arc::new(move |req: &Request| route(&server, &health, req));
+    http::serve(listener, max_conns, max_per_ip, trust, handler);
     ExitCode::SUCCESS
 }
 
-fn route(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
+/// `--trusted-proxy CIDR` (repeatable) and `--client-ip-header`.
+pub(crate) fn proxy_trust(args: &[String]) -> Result<http::ProxyTrust, String> {
+    let mut trust = http::ProxyTrust::default();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--trusted-proxy" {
+            let v = args
+                .get(i + 1)
+                .ok_or("--trusted-proxy needs an address range, e.g. 10.0.0.0/8")?;
+            trust
+                .ranges
+                .push(http::Cidr::parse(v).map_err(|e| format!("--trusted-proxy {e}"))?);
+            i += 1;
+        }
+        i += 1;
+    }
+    if let Some(h) = flag(args, "--client-ip-header") {
+        if trust.ranges.is_empty() {
+            return Err(
+                "--client-ip-header applies to requests from a --trusted-proxy; give one".into(),
+            );
+        }
+        trust.header =
+            http::ClientIpHeader::parse(&h).map_err(|e| format!("--client-ip-header {e}"))?;
+    }
+    Ok(trust)
+}
+
+fn route(server: &Arc<Mutex<Server>>, health: &Health, req: &Request) -> Response {
     match (req.method.as_str(), req.path.as_str()) {
         ("POST", "/add-checkpoint") => add_checkpoint(server, req),
         ("GET", "/") => info(server),
-        ("GET", "/health") => Response::text(200, "ok\n"),
+        // Not behind the server's mutex: a health probe answers even while
+        // a decision is being persisted.
+        ("GET", "/health") => health.response(),
         (_, "/add-checkpoint") | (_, "/") | (_, "/health") => {
             Response::text(405, "method not allowed\n")
         }
@@ -799,6 +1043,9 @@ fn info(server: &Arc<Mutex<Server>>) -> Response {
         "cosigned_since_start": s.cosigned,
         "proven_equivocations_since_start": s.refused_forks,
         "refused_unproven_since_start": s.refused_unproven,
+        "evidence_files": s.evidence.files(),
+        "evidence_not_kept_since_start": s.evidence.not_recorded,
+        "degraded": s.health.degraded(),
         "started_unix": s.started,
         "directory_entry": entry,
     });
@@ -822,7 +1069,7 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
     let s = &mut *guard;
     if !s.lock.still_ours() {
         eprintln!(
-            "FATAL: {}/witness.lock no longer names this process -- another witness took \
+            "FATAL: {}/witness.lock no longer carries this process's token -- another witness took \
              over this state directory. Exiting without cosigning anything further.",
             s.dir.display()
         );
@@ -860,26 +1107,24 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
             if s.logs.count() >= s.max_logs {
                 return Response::text(503, "witness is at its log capacity\n").retry_after(3600);
             }
-            let ip = http::client_key(req.peer.ip());
-            let now = Instant::now();
-            let slot = s.enroll_rate.entry(ip).or_insert((now, 0));
-            if now.duration_since(slot.0) > Duration::from_secs(60) {
-                *slot = (now, 0);
+            // Known logs must always be able to advance: below the disk
+            // reserve no new log takes the space they need. (Not logged per
+            // request: anyone can send new origins. /health and GET / say
+            // why.)
+            if s.reserve.shortfall(&s.dir).is_some() {
+                return Response::text(
+                    503,
+                    "witness is low on disk space; not enrolling new logs\n",
+                )
+                .retry_after(3600);
             }
-            if slot.1 >= s.enroll_per_minute {
-                let wait = 60u64
-                    .saturating_sub(now.duration_since(slot.0).as_secs())
-                    .max(1);
+            let client = http::enroll_key(req.client);
+            if let Err(wait) = s.enroll_rate.check(client) {
                 return Response::text(429, "enrollment rate limit\n").retry_after(wait);
             }
             let enrolled = KnownLog::from_canonical_request(&request);
             if enrolled.is_some() {
-                slot.1 += 1;
-            }
-            // Keep the rate table bounded.
-            if s.enroll_rate.len() > 10_000 {
-                s.enroll_rate
-                    .retain(|_, (t, _)| now.duration_since(*t) <= Duration::from_secs(60));
+                s.enroll_rate.spend(client);
             }
             match enrolled {
                 Some(k) => (k, true),
@@ -911,19 +1156,25 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
 
     match &outcome {
         AddCheckpointOutcome::Cosigned { .. } => {
+            let (size, root) = (record.tree_size, record.root_hash);
             if let Err(e) = s.logs.put(record, newly_enrolled) {
                 // DO NOT release the cosignature.
                 eprintln!("persist failed for {origin}: {e}; cosignature withheld");
+                s.health.set_persist_error(Some(&e));
                 return Response::text(500, "could not persist state; not cosigning\n");
             }
+            s.health.set_persist_error(None);
             s.cosigned += 1;
+            // After the record is on disk, so the mark never says more
+            // than the records do.
+            s.note_cosignature(&origin, size, &root);
         }
         AddCheckpointOutcome::ConsistencyFailed {
             equivocation: Some(proof),
             ..
         } => {
             s.refused_forks += 1;
-            record_evidence(&s.dir, proof);
+            s.evidence.record(proof, Some(http::enroll_key(req.client)));
         }
         AddCheckpointOutcome::ConsistencyFailed { .. } => {
             // Refused, but a failing proof is not proof of a fork: anyone
@@ -934,46 +1185,6 @@ fn add_checkpoint(server: &Arc<Mutex<Server>>, req: &Request) -> Response {
     }
     let (text, ctype) = outcome.http_body();
     Response::typed(outcome.http_status(), ctype, text)
-}
-
-/// Write a proven equivocation to `evidence/<sha256(origin)>.json`. One
-/// file per log, first proof wins: one proof is all anyone needs, storage
-/// is bounded by `--max-logs` (each proof is a few KiB since checkpoint
-/// bodies are capped), and no log's evidence can crowd out another's. The
-/// file's existence is the record that a log's proof is already kept, so
-/// nothing about it is held in memory.
-pub(crate) fn record_evidence(
-    dir: &Path,
-    proof: &witness_log_network::tlog_witness::EquivocationProof,
-) {
-    let ev_dir = dir.join("evidence");
-    let path = ev_dir.join(format!(
-        "{}.json",
-        hex::encode(Sha256::digest(proof.origin.as_bytes()))
-    ));
-    if path.exists() {
-        return;
-    }
-    let doc = serde_json::json!({
-        "observed_unix": now_s(),
-        "kind": "equivocation",
-        "proof": proof,
-    });
-    let res = fs::create_dir_all(&ev_dir).and_then(|_| {
-        let bytes = serde_json::to_vec_pretty(&doc).map_err(std::io::Error::other)?;
-        atomic_write(&path, &bytes)
-    });
-    match res {
-        Ok(()) => eprintln!(
-            "EQUIVOCATION by {}: two signed roots for one size; proof in {}",
-            proof.origin,
-            path.display()
-        ),
-        Err(e) => eprintln!(
-            "could not record equivocation proof for {}: {e}",
-            proof.origin
-        ),
-    }
 }
 
 // ------------------------------------------------------------------ info
@@ -1083,7 +1294,9 @@ pub(crate) struct SubmitReport {
 
 /// Submit `log`'s head to `contact` (a subset of `directory`, or all of
 /// it), persist client state to `state_path`, and return the dossier.
-/// Shared by `witness submit` and `journal serve`'s POST /submit.
+/// Shared by `witness submit` and the fleet; `journal serve`'s POST
+/// /submit runs the two halves itself ([`plan_submission`] under its
+/// mutex, [`run_submission`] without it).
 ///
 /// `Err` is a problem with the inputs or a refusal to proceed (the
 /// journal contradicts a head witnesses already cosigned); a witness that
@@ -1094,7 +1307,40 @@ pub(crate) fn submit_log(
     contact: &[WitnessEntry],
     state_path: &str,
 ) -> Result<SubmitReport, String> {
-    let mut state: ClientState = fs::read_to_string(state_path)
+    let plan = plan_submission(log, state_path)?;
+    Ok(run_submission(plan, directory, contact, state_path))
+}
+
+/// Everything a submission takes from the log, so the network round can
+/// run without it (and without whatever lock guards it).
+pub(crate) struct SubmitPlan {
+    state: ClientState,
+    origin: String,
+    checkpoint: Checkpoint,
+    note: witness_log_core::c2sp::SignedNote,
+    native: witness_log_core::sth::SignedTreeHead,
+    /// The dossier of this head, without receipts yet. Its leaves are a
+    /// copy of the log's, so the tree for consistency proofs is rebuilt
+    /// from them in [`run_submission`], outside the caller's lock.
+    dossier: Dossier,
+}
+
+impl SubmitPlan {
+    /// The identity whose head this is, hex.
+    pub(crate) fn identity(&self) -> &str {
+        &self.dossier.identity_pubkey
+    }
+}
+
+/// The part of a submission that needs the log: the checkpoint, its
+/// signed note, the leaf hashes for consistency proofs, the dossier, and
+/// the refusal to submit a history that contradicts what witnesses already
+/// cosigned (read from `state_path`). No network.
+pub(crate) fn plan_submission(
+    log: &witness_log_core::log::WitnessLog,
+    state_path: &str,
+) -> Result<SubmitPlan, String> {
+    let state: ClientState = fs::read_to_string(state_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -1142,12 +1388,42 @@ pub(crate) fn submit_log(
         .sign(&key)
         .map_err(|e| format!("could not sign checkpoint: {e}"))?;
     let native = log.checkpoint(&key);
+    let dossier = Dossier::from_log(log, native.clone());
+    Ok(SubmitPlan {
+        state,
+        origin,
+        checkpoint,
+        note,
+        native,
+        dossier,
+    })
+}
+
+/// The network round of a submission: ask every witness in `contact` in
+/// parallel, save what they cosigned to `state_path`, and return the
+/// dossier with their receipts. Each witness gets at most
+/// [`SUBMIT_BUDGET`], retries included.
+pub(crate) fn run_submission(
+    plan: SubmitPlan,
+    directory: &WitnessDirectory,
+    contact: &[WitnessEntry],
+    state_path: &str,
+) -> SubmitReport {
+    let SubmitPlan {
+        mut state,
+        origin,
+        checkpoint,
+        note,
+        native,
+        dossier,
+    } = plan;
     // Each worker needs consistency proofs for whatever `old` size its
     // witness reports. The leaf hashes are enough for that, and a
-    // MerkleTree is Sync, so rebuild one and share it rather than locking
-    // the log (which `journal serve` holds under its own mutex).
+    // MerkleTree is Sync, so build one from the planned copy of the leaves
+    // and share it rather than touching the log (which `journal serve`
+    // holds under its own mutex).
     let mut tree = witness_log_core::merkle::MerkleTree::new();
-    for l in log.leaves() {
+    for l in &dossier.leaves {
         tree.append(witness_log_core::merkle::leaf_hash(&l.canonical_bytes()));
     }
     let tree = Arc::new(tree);
@@ -1205,15 +1481,15 @@ pub(crate) fn submit_log(
     }
 
     let cosigned = receipts.len();
-    let mut dossier = Dossier::from_log(log, native).with_receipts(receipts);
+    let mut dossier = dossier.with_receipts(receipts);
     dossier.witness_directory = directory.clone();
-    Ok(SubmitReport {
+    SubmitReport {
         dossier,
         cosigned,
         refused_422,
         lines,
         origin,
-    })
+    }
 }
 
 fn cmd_submit(args: &[String]) -> ExitCode {
@@ -1439,6 +1715,12 @@ pub(crate) fn cosign_one(
         .into())
 }
 
+/// The longest one witness exchange may take: every attempt, and every
+/// `Retry-After` wait between them. Five attempts with a minute's wait each
+/// and 10 s requests could otherwise take over five minutes, and `journal
+/// serve` answers its client only after the slowest witness.
+pub(crate) const SUBMIT_BUDGET: Duration = Duration::from_secs(120);
+
 /// The `c2sp.org/tlog-witness` exchange: POST an add-checkpoint body for
 /// `note` (a checkpoint of `tree` at `size`) to `path`, starting from
 /// `known` as the old size and following the server's 409 corrections and
@@ -1457,8 +1739,46 @@ pub(crate) fn post_add_checkpoint(
     held: &str,
     history: &str,
 ) -> Result<String, SubmitError> {
+    post_add_checkpoint_within(
+        SUBMIT_BUDGET,
+        url,
+        path,
+        tree,
+        note,
+        size,
+        known,
+        held,
+        history,
+    )
+}
+
+/// [`post_add_checkpoint`] with the time budget as a parameter (tests).
+#[allow(clippy::too_many_arguments)]
+fn post_add_checkpoint_within(
+    budget: Duration,
+    url: &http::Url,
+    path: &str,
+    tree: &witness_log_core::merkle::MerkleTree,
+    note: &witness_log_core::c2sp::SignedNote,
+    size: u64,
+    known: u64,
+    held: &str,
+    history: &str,
+) -> Result<String, SubmitError> {
     let mut old = if known > size { 0 } else { known };
+    let deadline = Instant::now() + budget;
+    let out_of_time = || -> SubmitError {
+        format!(
+            "no cosignature within {} s (retries and Retry-After waits included)",
+            budget.as_secs()
+        )
+        .into()
+    };
     for _ in 0..5 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(out_of_time());
+        }
         let proof = if old == 0 || old == size {
             vec![]
         } else {
@@ -1472,8 +1792,13 @@ pub(crate) fn post_add_checkpoint(
         }
         .to_http_body()
         .map_err(|e| e.to_string())?;
-        let (status, resp, retry_after) =
-            http::request(url, "POST", path, body.as_bytes(), Duration::from_secs(10))?;
+        let (status, resp, retry_after) = http::request(
+            url,
+            "POST",
+            path,
+            body.as_bytes(),
+            Duration::from_secs(10).min(left),
+        )?;
         let text = String::from_utf8_lossy(&resp).to_string();
         match status {
             200 => return Ok(text),
@@ -1496,7 +1821,11 @@ pub(crate) fn post_add_checkpoint(
             // 1,000-agent swarm: fleets of agents behind one address hit
             // the per-address enrollment limit together.
             429 | 503 if retry_after.is_some_and(|s| s <= 60) => {
-                std::thread::sleep(Duration::from_secs(retry_after.unwrap_or(1)));
+                let wait = Duration::from_secs(retry_after.unwrap_or(1));
+                if wait >= deadline.saturating_duration_since(Instant::now()) {
+                    return Err(out_of_time());
+                }
+                std::thread::sleep(wait);
             }
             422 => return Err(SubmitError::Refused(untrusted_text(&text))),
             other => return Err(status_error(other, path, &text).into()),
@@ -1512,7 +1841,7 @@ pub(crate) fn post_add_checkpoint(
 /// A witness's response body, for a terminal: bounded, on one line, with
 /// every control character escaped. A witness is a remote party; its body
 /// must not be able to move the cursor or print a forged "✓ cosigned" line.
-fn untrusted_text(body: &str) -> String {
+pub(crate) fn untrusted_text(body: &str) -> String {
     let one_line: String = body
         .trim()
         .chars()
@@ -1613,6 +1942,67 @@ mod status_error_tests {
 }
 
 #[cfg(test)]
+mod retry_budget_tests {
+    use super::*;
+    use std::io::Read;
+
+    /// A witness answering every request with 429 and `Retry-After: 30`:
+    /// the submission gives up when the next wait would pass its budget,
+    /// instead of sleeping (up to five times a minute) and holding its
+    /// caller.
+    #[test]
+    fn retry_after_waits_stop_at_the_budget() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = http::parse_url(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let served = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = served.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { continue };
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 8192];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Length: 0\r\n\r\n",
+                );
+            }
+        });
+        let key = SigningKey::from_bytes(&[3; 32]);
+        let mut tree = witness_log_core::merkle::MerkleTree::new();
+        tree.append(witness_log_core::merkle::leaf_hash(b"x"));
+        let note = Checkpoint {
+            origin: canonical_origin(&key.verifying_key()),
+            tree_size: 1,
+            root_hash: tree.root(),
+            extensions: vec![],
+        }
+        .sign(&key)
+        .unwrap();
+        let start = Instant::now();
+        let e = post_add_checkpoint_within(
+            Duration::from_secs(5),
+            &url,
+            "/add-checkpoint",
+            &tree,
+            &note,
+            1,
+            0,
+            "witness already cosigned",
+            "journal",
+        )
+        .unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(e.to_string().contains("no cosignature within 5 s"), "{e}");
+        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(SUBMIT_BUDGET, Duration::from_secs(120));
+    }
+}
+
+#[cfg(test)]
 mod atomic_write_tests {
     use super::*;
 
@@ -1654,6 +2044,7 @@ mod atomic_write_tests {
 #[cfg(test)]
 mod lock_tests {
     use super::*;
+    use std::time::Instant;
 
     /// `docker kill` then `docker start`: the witness is pid 1 both times,
     /// so the lock left behind names the new process's own pid. Before
@@ -1681,6 +2072,167 @@ mod lock_tests {
         assert!(!dir.join("witness.lock").exists());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// Not a test of its own: the child process of
+    /// `a_held_lock_naming_our_own_pid_is_refused`. Holds the witness lock
+    /// of `$WL_LOCK_HOLDER_DIR` until its stdin closes.
+    #[test]
+    #[ignore]
+    fn lock_holder_child() {
+        let Some(dir) = std::env::var_os("WL_LOCK_HOLDER_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let lock = acquire_lock(&dir).unwrap();
+        fs::write(dir.join("holder.ready"), b"").unwrap();
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        drop(lock);
+    }
+
+    /// The equivocation two auditors reproduced: two witnesses on one
+    /// state directory, both PID 1 in their own PID namespaces. The second
+    /// found a lock naming its own PID, took it for a leftover of an
+    /// earlier run, removed it and served; one key then cosigned two forks
+    /// at one size. Here another process holds the lock (its OS lock), and
+    /// the file names this process's PID with another token, which is
+    /// exactly what the second container saw: refused. Once the holder is
+    /// gone, the same file is taken over as stale.
+    #[test]
+    fn a_held_lock_naming_our_own_pid_is_refused() {
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!(
+            "wl-lock-held-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "witness_cmd::lock_tests::lock_holder_child",
+                "--test-threads=1",
+            ])
+            .env("WL_LOCK_HOLDER_DIR", &dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let ready = dir.join("holder.ready");
+        let start = Instant::now();
+        while !ready.exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the holder process never took the lock"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let ours = std::process::id().to_string();
+        let lock_path = dir.join("witness.lock");
+        fs::write(&lock_path, format!("{ours} {}\n", "0".repeat(32))).unwrap();
+
+        let err = acquire_lock(&dir)
+            .err()
+            .expect("a lock held by a running process must be refused, whatever pid it names");
+        assert!(err.contains(&format!("held by pid {ours}")), "{err}");
+        assert_eq!(
+            fs::read_to_string(&lock_path).unwrap(),
+            format!("{ours} {}\n", "0".repeat(32)),
+            "the refusal leaves the file alone"
+        );
+
+        // The holder exits (as after `docker kill`): the lock is stale now.
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        // Windows releases a dead process's file locks shortly after it
+        // exits, not necessarily before `wait` returns.
+        let lock = (0..200)
+            .find_map(|_| {
+                acquire_lock(&dir).ok().or_else(|| {
+                    std::thread::sleep(Duration::from_millis(25));
+                    None
+                })
+            })
+            .expect("a lock nobody holds is taken over");
+        assert!(lock.still_ours());
+        drop(lock);
+        assert!(!lock_path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `add-log` writes state, so it takes the witness's lock (a running
+    /// witness could enroll the origin itself between the existence check
+    /// and the write, and be rolled back to size 0), and a canonical
+    /// origin's vkey must be the key the origin names.
+    #[test]
+    fn add_log_takes_the_lock_and_checks_a_canonical_origins_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "wl-add-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("logs")).unwrap();
+        fs::write(dir.join("witness.key"), "not read by add-log").unwrap();
+        let key = SigningKey::from_bytes(&[5; 32]);
+        let origin = canonical_origin(&key.verifying_key());
+        let record = record_path(&dir, &origin);
+        let args = |vkey: String| vec![dir.display().to_string(), origin.clone(), vkey];
+
+        let other = SigningKey::from_bytes(&[6; 32]);
+        let _ = cmd_add_log(&args(
+            VerifierKey::for_ed25519(&origin, &other.verifying_key()).encode(),
+        ));
+        assert!(
+            !record.exists(),
+            "a key the origin does not name is refused"
+        );
+
+        let right = VerifierKey::for_ed25519(&origin, &key.verifying_key()).encode();
+        {
+            let _serving = acquire_lock(&dir).unwrap();
+            let _ = cmd_add_log(&args(right.clone()));
+            assert!(
+                !record.exists(),
+                "refused while a witness holds the directory"
+            );
+        }
+        let _ = cmd_add_log(&args(right));
+        assert!(record.exists());
+        assert!(!dir.join("witness.lock").exists(), "released");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Two locks on one directory in one process (two handles) exclude each
+    /// other too, and `still_ours` notices a file replaced under it.
+    #[test]
+    fn a_second_lock_in_the_same_process_is_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "wl-lock-twice-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let first = acquire_lock(&dir).unwrap();
+        let err = acquire_lock(&dir).err().expect("refused");
+        assert!(err.contains("held by pid"), "{err}");
+        assert!(first.still_ours());
+        fs::write(dir.join("witness.lock"), b"1 someone-else\n").unwrap();
+        assert!(!first.still_ours());
+        drop(first);
+        assert!(dir.join("witness.lock").exists(), "not ours: left alone");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 /// The request path of `serve`, in process: records read on demand, a
@@ -1688,6 +2240,7 @@ mod lock_tests {
 #[cfg(test)]
 mod serve_tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use witness_log_core::merkle::{leaf_hash, MerkleTree};
     use witness_log_network::tlog_witness::EquivocationProof;
 
@@ -1760,16 +2313,16 @@ mod serve_tests {
         d
     }
 
+    const NO_RESERVE: Reserve = Reserve {
+        min_free_bytes: 0,
+        min_free_inodes: 0,
+    };
+
     /// A `serve` over `dir` as `cmd_serve` builds it, with a record cache
     /// of `cache` entries and `--max-logs max_logs`.
     fn server(dir: &Path, cache: usize, max_logs: usize) -> Arc<Mutex<Server>> {
-        fs::write(
-            dir.join("witness.lock"),
-            format!("{}\n", std::process::id()),
-        )
-        .unwrap();
         Arc::new(Mutex::new(Server {
-            lock: Lock(dir.join("witness.lock")),
+            lock: acquire_lock(dir).unwrap(),
             refused_unproven: 0,
             dir: dir.to_path_buf(),
             cfg: WitnessConfig {
@@ -1778,20 +2331,32 @@ mod serve_tests {
                 public_url: "http://127.0.0.1:7380".into(),
                 compute_provider: None,
                 pubkey_hex: None,
+                cosigned: None,
             },
             key: SigningKey::from_bytes(&[42; 32]),
             logs: LogStore::open(dir, cache).unwrap(),
             open_enrollment: true,
             max_logs,
-            enroll_rate: HashMap::new(),
-            enroll_per_minute: usize::MAX,
+            enroll_rate: RateLimit::new(usize::MAX),
+            // No disk reserve: these tests must not depend on the free space
+            // of the machine running them (the reserve has its own test).
+            evidence: EvidenceStore::open(dir, EvidenceLimits::default(), NO_RESERVE),
+            reserve: NO_RESERVE,
+            health: Arc::new(Health::new(dir, NO_RESERVE)),
             started: 0,
             cosigned: 0,
             refused_forks: 0,
+            mark_written: None,
+            mark_pending: false,
         }))
     }
 
     fn post(server: &Arc<Mutex<Server>>, body: Vec<u8>) -> (u16, String) {
+        post_from(server, body, "127.0.0.1")
+    }
+
+    /// A request from `client` (as `http::serve` resolved it).
+    fn post_from(server: &Arc<Mutex<Server>>, body: Vec<u8>, client: &str) -> (u16, String) {
         let r = add_checkpoint(
             server,
             &Request {
@@ -1799,11 +2364,237 @@ mod serve_tests {
                 path: "/add-checkpoint".into(),
                 body,
                 peer: "127.0.0.1:9".parse().unwrap(),
+                client: client.parse().unwrap(),
                 host: None,
                 origin: None,
+                client_headers: Default::default(),
             },
         );
         (r.status, String::from_utf8_lossy(&r.body).into_owned())
+    }
+
+    fn health_of(server: &Arc<Mutex<Server>>) -> (u16, String) {
+        let r = server.lock().unwrap().health.response();
+        (r.status, String::from_utf8_lossy(&r.body).into_owned())
+    }
+
+    /// An operator's test: witness.key and witness.json copied next to an
+    /// empty logs/, `serve` started, and the witness cosigned a fork of a
+    /// log the key had already cosigned. witness.json now carries how far
+    /// the key has cosigned, and a logs/ behind that is refused at start.
+    #[test]
+    fn a_key_restored_without_its_memory_is_caught_at_start() {
+        let dir = witness_dir("restore");
+        let srv = server(&dir, 8, 100);
+        let a = TestLog::new(1, &["a0", "a1", "a2"]);
+        let b = TestLog::new(2, &["b0"]);
+        assert_eq!(post(&srv, a.body(0)).0, 200);
+        assert_eq!(post(&srv, b.body(0)).0, 200);
+        // Within the second the second mark waits; a clean stop writes it.
+        {
+            let mut s = srv.lock().unwrap();
+            assert!(s.mark_pending);
+            s.write_mark();
+        }
+        drop(srv);
+        let mark = load_config(&dir).unwrap().cosigned.expect("written");
+        assert_eq!((mark.logs, mark.last_size), (2, 1));
+        assert_eq!(mark.last_origin, b.origin());
+        let check = || check_memory(&mark, &mut LogStore::open(&dir, 8).unwrap());
+        assert_eq!(check(), Ok(()));
+
+        // The tester's restore: the key's files, an empty logs/.
+        fs::rename(dir.join("logs"), dir.join("logs.real")).unwrap();
+        fs::create_dir(dir.join("logs")).unwrap();
+        let e = check().unwrap_err();
+        assert!(
+            e.contains("holds 0 log records") && e.contains("for 2 logs"),
+            "{e}"
+        );
+
+        // An older logs/: every log is there, the last one cosigned is behind.
+        fs::remove_dir(dir.join("logs")).unwrap();
+        fs::rename(dir.join("logs.real"), dir.join("logs")).unwrap();
+        let older = KnownLog::new(
+            &b.origin(),
+            VerifierKey::for_ed25519(&b.origin(), &b.key.verifying_key()),
+        );
+        persist_record(&dir, &older).unwrap();
+        let e = check().unwrap_err();
+        assert!(e.contains("is at size 0") && e.contains("at size 1"), "{e}");
+
+        // Records ahead of a lagging mark (a crash within the second after
+        // a cosignature) are fine: b advances, the mark is not rewritten.
+        let srv = server(&dir, 8, 100);
+        srv.lock().unwrap().mark_written = Some(Instant::now());
+        assert_eq!(post(&srv, TestLog::new(2, &["b0", "b1"]).body(0)).0, 200);
+        drop(srv);
+        assert_eq!(load_config(&dir).unwrap().cosigned.unwrap(), mark);
+        assert_eq!(check(), Ok(()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trusted_proxy_flags() {
+        let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let t = proxy_trust(&a(&[
+            "d",
+            "--trusted-proxy",
+            "10.0.0.0/8",
+            "--trusted-proxy",
+            "fdaa::/16",
+        ]))
+        .unwrap();
+        assert_eq!(t.ranges.len(), 2);
+        assert_eq!(t.header, http::ClientIpHeader::XForwardedFor);
+        let t = proxy_trust(&a(&[
+            "d",
+            "--trusted-proxy",
+            "172.16.0.0/12",
+            "--client-ip-header",
+            "fly-client-ip",
+        ]))
+        .unwrap();
+        assert_eq!(t.header, http::ClientIpHeader::FlyClientIp);
+        assert!(proxy_trust(&a(&["d"])).unwrap().ranges.is_empty());
+        for bad in [
+            &["d", "--trusted-proxy", "10.0.0.0/40"][..],
+            &["d", "--trusted-proxy"],
+            &["d", "--client-ip-header", "fly-client-ip"],
+            &[
+                "d",
+                "--trusted-proxy",
+                "10.0.0.0/8",
+                "--client-ip-header",
+                "x-real-ip",
+            ],
+        ] {
+            assert!(proxy_trust(&a(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    /// Two outside audits: each attacker key cost one enrollment and one
+    /// same-size fork, a record and an evidence file, with no cap and no
+    /// rate limit on the second. Now evidence/ is capped in files and
+    /// bytes and kept at most --evidence-rate times a minute per client;
+    /// the answer to the fork (422) is the same either way.
+    #[test]
+    fn evidence_is_capped_and_rate_limited_and_the_answer_does_not_change() {
+        let dir = witness_dir("evidence-cap");
+        let srv = server(&dir, 8, 100);
+        let limits = EvidenceLimits {
+            max_bytes: u64::MAX,
+            max_files: 3,
+            per_minute: 1,
+        };
+        let off = Reserve {
+            min_free_bytes: 0,
+            min_free_inodes: 0,
+        };
+        srv.lock().unwrap().evidence = EvidenceStore::open(&dir, limits, off);
+        let fork = |seed: u8, client: &str| {
+            let honest = TestLog::new(seed, &["a", "b"]);
+            assert_eq!(post_from(&srv, honest.body(0), client).0, 200);
+            let other = TestLog::new(seed, &["a", "B"]);
+            let (st, body) = post_from(&srv, other.body(2), client);
+            assert_eq!(st, 422, "{body}");
+            evidence_path(&dir, &honest.origin()).exists()
+        };
+        assert!(fork(1, "192.0.2.1"), "kept");
+        assert!(
+            !fork(2, "192.0.2.1"),
+            "same client within the minute: not kept"
+        );
+        assert!(fork(3, "2001:db8:1:1::1"), "kept");
+        assert!(
+            !fork(4, "2001:db8:1:2::1"),
+            "another /64 of the same /48 is the same client"
+        );
+        assert!(fork(5, "198.51.100.1"), "another client: kept");
+        assert!(!fork(6, "203.0.113.1"), "--max-evidence-files reached");
+        {
+            let s = srv.lock().unwrap();
+            assert_eq!(s.refused_forks, 6);
+            assert_eq!(s.evidence.files(), 3);
+            assert_eq!(s.evidence.not_recorded, 3);
+        }
+        // A restart counts what evidence/ holds; the cap still applies.
+        let again = EvidenceStore::open(&dir, limits, off);
+        assert_eq!(again.files(), 3);
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Below the disk reserve the witness refuses new logs and new
+    /// evidence, keeps advancing the logs it already holds, and says so on
+    /// /health.
+    #[cfg(unix)]
+    #[test]
+    fn below_the_disk_reserve_known_logs_still_advance() {
+        let dir = witness_dir("reserve");
+        let srv = server(&dir, 8, 100);
+        let a = TestLog::new(1, &["a0"]);
+        assert_eq!(post(&srv, a.body(0)).0, 200);
+        assert_eq!(health_of(&srv).0, 200);
+
+        let full = Reserve {
+            min_free_bytes: u64::MAX,
+            min_free_inodes: 0,
+        };
+        {
+            let mut s = srv.lock().unwrap();
+            s.reserve = full;
+            s.health = Arc::new(Health::new(&dir, full));
+            s.evidence = EvidenceStore::open(&dir, EvidenceLimits::default(), full);
+        }
+        let (st, body) = post(&srv, TestLog::new(2, &["b0"]).body(0));
+        assert_eq!(st, 503, "{body}");
+        assert!(body.contains("low on disk space"), "{body}");
+        let a2 = TestLog::new(1, &["a0", "a1"]);
+        assert_eq!(post(&srv, a2.body(1)).0, 200, "a known log advances");
+        let fork = TestLog::new(1, &["a0", "x1"]);
+        assert_eq!(post(&srv, fork.body(2)).0, 422);
+        assert!(
+            !evidence_path(&dir, &a.origin()).exists(),
+            "no new evidence"
+        );
+        let (st, body) = health_of(&srv);
+        assert_eq!(st, 503);
+        assert!(
+            body.starts_with("degraded: ") && body.contains("--min-free-mib"),
+            "{body}"
+        );
+        let r = info(&srv);
+        let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+        assert!(v["degraded"].as_str().unwrap().contains("--min-free-mib"));
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A failed state write (the inode-exhaustion case) shows on /health
+    /// until a write succeeds again; until 0.7.3 /health said `ok`.
+    #[test]
+    fn a_failed_state_write_shows_on_health_until_one_succeeds() {
+        let dir = witness_dir("persist-fail");
+        let srv = server(&dir, 8, 100);
+        let a = TestLog::new(1, &["a0"]);
+        assert_eq!(post(&srv, a.body(0)).0, 200);
+        // Make the next write fail: logs/ is moved aside and a file stands
+        // in its place.
+        fs::rename(dir.join("logs"), dir.join("logs.aside")).unwrap();
+        fs::write(dir.join("logs"), b"").unwrap();
+        let (st, _) = post(&srv, TestLog::new(1, &["a0", "a1"]).body(1));
+        assert_eq!(st, 500);
+        let (st, body) = health_of(&srv);
+        assert_eq!(st, 503);
+        assert!(body.contains("the last state write failed"), "{body}");
+        assert!(!body.trim_end().contains('\n'), "one line: {body:?}");
+        fs::remove_file(dir.join("logs")).unwrap();
+        fs::rename(dir.join("logs.aside"), dir.join("logs")).unwrap();
+        assert_eq!(post(&srv, TestLog::new(1, &["a0", "a1"]).body(1)).0, 200);
+        assert_eq!(health_of(&srv), (200, "ok\n".to_string()));
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// `logs` as `GET /` reports it.

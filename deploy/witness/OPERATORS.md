@@ -56,7 +56,7 @@ The state directory is created `0700` with:
 | `witness.json` | key name, org, URL, compute provider, and the public key the directory was initialised with |
 | `logs/<sha256(origin)>.json` | one record per log: origin, log vkey, last cosigned size and root, last cosigned note. Read when a request for that log arrives, never all at start |
 | `evidence/<sha256(origin)>.json` | written only when a log provably equivocated: two log-signed roots for one size |
-| `witness.lock` | held while `serve` runs; names the PID |
+| `witness.lock` | held while `serve` (or `add-log`) runs, with an OS lock; names the PID and a random token |
 
 ## 2. Serve
 
@@ -75,10 +75,10 @@ Endpoints:
 |---|---|
 | `POST /add-checkpoint` | the `c2sp.org/tlog-witness` protocol. 200 cosignature; 409 + the size the witness expects (`text/x.tlog.size`); 422 the log equivocated (refused, recorded if provable); 400/403/404 bad or unknown input |
 | `GET /` | JSON: software, vkey, `directory_entry`, log count, counters since start |
-| `GET /health` | `ok` |
+| `GET /health` | `ok`; `503 degraded: <reason>` while the state disk is below the reserve (`--min-free-mib`, `--min-free-inodes`) or after a failed state write until one succeeds |
 
 Logging is deliberately sparse: one line at start, one when a stale lock
-is removed, one per proven equivocation. Counters are on `GET /`. There is
+is taken over, one per proven equivocation. Counters are on `GET /`. There is
 no access log; if you want one, your proxy has it.
 
 ### Start-up time and memory
@@ -105,26 +105,48 @@ What that changes for an operator:
   fork of it. Restore the file under the rule in section 3 (only from a
   snapshot newer than the log's last cosignature), or leave the log
   refused.
-- `witness add-log` takes effect on a running witness without a restart
-  (the record is read on the first request for that log); the `GET /`
-  count includes it from the next start.
+- `witness add-log` takes the witness's lock, so it runs while the
+  witness is stopped: stop it, add the log, start it again. (Through 0.7.2
+  it wrote next to a running witness, which could enroll the same origin
+  in between and have its record replaced by one at size 0.) A canonical
+  origin's vkey must be the key the origin names.
 
 ### Behind a reverse proxy (recommended)
 
 The built-in server speaks plain HTTP; integrity rests on signatures, so
 TLS is for privacy and for looking normal to corporate egress filters.
 Terminate TLS in Caddy, nginx or your cloud load balancer and forward to
-`127.0.0.1:7380`. Because every client then arrives from the proxy's
-address, raise the per-address limits:
+`127.0.0.1:7380`. Every client then arrives from the proxy's address, so
+name the proxy:
 
 ```
---max-conns-per-ip 256 --enroll-rate 6000
+--trusted-proxy 127.0.0.1/32            # the range the proxy connects from; repeatable
+--client-ip-header fly-client-ip        # only on Fly.io (default: x-forwarded-for)
 ```
 
-(defaults: 16 connections and 600 new enrollments per minute per address;
-`--max-conns 256` total and `--max-logs 100000` are independent of the
-proxy). Request limits are fixed: 8 KiB head, 64 KiB body, 10 s per
-request, chunked bodies refused.
+From those peers only, the client is the rightmost `X-Forwarded-For`
+address outside the trusted ranges (or `Fly-Client-IP`), and the
+per-client limits apply to it: 16 connections (`--max-conns-per-ip`), 600
+new logs (`--enroll-rate`) and 60 kept equivocation proofs
+(`--evidence-rate`) a minute. Headers from any other peer are ignored,
+and a missing or unparsable one leaves the proxy's address. Without
+`--trusted-proxy` the only option is to raise `--max-conns-per-ip 256
+--enroll-rate 6000`, which lets one client take every slot. In the
+container image, `WITNESS_TRUSTED_PROXY` (space-separated ranges) and
+`WITNESS_CLIENT_IP_HEADER` set these. `--max-conns 256` total and
+`--max-logs 100000` are independent of the proxy. Request limits are
+fixed: 8 KiB head, 64 KiB body, 10 s per request, chunked bodies refused.
+
+### Disk
+
+Each log is one record file and each kept equivocation proof one evidence
+file: an inode and a block each. `evidence/` is capped at
+`--max-evidence-mib 64` and `--max-evidence-files 10000`. Below
+`--min-free-mib 64` or `--min-free-inodes 4096` free on the state disk the
+witness enrolls no new log (503) and keeps no new proof, so every log it
+already holds can still advance, and `GET /health` says why. On a 1 GB
+volume (65,536 inodes on ext4) set `--max-logs 50000`, below what the
+inodes hold.
 
 ### systemd
 
@@ -179,10 +201,11 @@ Two guards against a witness that quietly becomes a different one:
   instead of serving a new key under the same name and URL.
 
 The witness is always PID 1 inside a container, so its PID lock file
-cannot tell a killed container's lock from a live one. The entrypoint
-holds an `flock` on `/state/container.lock` for the life of the server: a
-second container on the same volume is refused, and a lock left by a
-killed container is cleared on the next start.
+cannot tell a killed container's lock from a live one. The witness holds
+an OS lock on `witness.lock` for as long as it runs, and the entrypoint an
+`flock` on `/state/container.lock` (also when `witness serve` is given as
+arguments): a second container on the same volume is refused, and a lock
+left by a killed container is taken over on the next start.
 
 The image is built by `.github/workflows/docker.yml` from the release
 binaries (`Dockerfile.release`, checksum-verified, linux/amd64 and
@@ -262,9 +285,16 @@ it.** A witness that remembers nothing will cosign whatever size-N root it
 is shown next, and if that root differs from one the same key cosigned
 earlier, the key has equivocated: two valid cosignatures by your key over
 two histories of one log. Verifiers who notice will, correctly, remove your
-entry from their directory. No software check can distinguish "restored
-from a backup that lacked `logs/`" from "brand-new witness"; `witness.json`
-only catches a key swapped for a different one.
+entry from their directory. `witness.json` catches a key swapped for a
+different one, and since 0.7.3 also a `logs/` that is behind the key's own
+history: `serve` writes into `witness.json` how many log records it held
+and the last log, size and root it cosigned (at most once a second, after
+the records), and refuses to start (exit 1, `refusing to serve: logs/ holds
+...`) when `logs/` has fewer records or an older one for that log. Only if
+you are certain no log can be shown a history other than the one this key
+cosigned, start once with `--i-restored-from-backup-and-accept-the-risk`
+(the mark is then rewritten from what `logs/` holds). What no check can
+catch is all three files restored together from one stale snapshot.
 
 So:
 
@@ -308,9 +338,12 @@ head the witness has not committed to.
   log's public key. A verifier holding it passes it to
   `witness-log verify <dossier> --evidence <file>`, which reports any
   valid dossier of that identity as DIVERGED (exit 30).
-- **Two processes on one directory** is refused by the lock. If the lock
-  names a live PID that is not a witness (PID reuse after a reboot), stop
-  everything that could be serving that directory and delete `witness.lock`.
+- **Two processes on one directory** is refused by the lock: the witness
+  holds an OS lock on `witness.lock` while it runs, released by the kernel
+  however it stops. A lock nobody holds (after a crash or SIGKILL) is taken
+  over with one log line, whatever PID it names. Only on a filesystem
+  without file locks (some network filesystems) does a leftover lock have
+  to be deleted by hand, and the witness says so at start.
 - **Key file permissions** are checked at start; a world-readable key logs a
   warning. Fix it (`chmod 600`).
 - **Key rotation** means a new witness: `init` a new directory, publish

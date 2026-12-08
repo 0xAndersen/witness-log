@@ -81,24 +81,26 @@ A hint, not an error: with a large directory a fraction threshold is weak
 
 ## Journals (Python, Rust)
 
-**`OSError: journal is already open: lock file agent.jsonl.lock is held by a live process`.**
-Another process has this journal. One writer per journal is enforced
+**`OSError: journal is already open: lock file agent.jsonl.lock is held by pid N, a running process`.**
+Another open handle holds this journal. One writer per journal is enforced
 because two writers would fork the history and witnesses would record the
 identity as equivocating. Options: use one process; give each agent its own
-journal; or, if you are *certain* the other process is gone (PID reuse after
-a reboot, a container that was killed), `JournaledLog.force_unlock(path)`.
-On Linux a lock whose PID is dead is reclaimed automatically; this error
-only appears when the PID is alive.
+journal. The lock file is held with an OS lock for as long as the journal
+is open, and the kernel releases it however the holder ends (SIGKILL, OOM,
+a killed container), so a lock left by a crash is taken over automatically
+on every platform, whatever PID it names; this error means a holder is
+running, possibly in another container (where the PID shown means nothing
+to your process). `JournaledLog.force_unlock(path)` is only for a
+filesystem without file locks, where the message says so instead.
 
-**`journal is already open: lock file agent.jsonl.lock is held by a live process` and the live process is *you*.**
-The lock records the PID that holds it. If your own process opens the
-same journal twice (a notebook cell re-run, `witness_log.open()` called in
-two places, a test that forgot `log.close()`), the second open sees a lock
-held by a PID that is alive (its own) and refuses, because the lock cannot
-tell "same process, second handle" from "another writer". Keep one handle
-per journal, or `log.close()` the first before opening again. The lock is
-never reclaimed while the PID lives, by design; `force_unlock` works but
-means two handles, which is exactly the fork the lock exists to prevent.
+**`journal is already open: lock file agent.jsonl.lock is held by pid N, a running process` and the PID is *yours*.**
+If your own process opens the same journal twice (a notebook cell re-run,
+`witness_log.open()` called in two places, a test that forgot
+`log.close()`), the second handle is refused like any other writer: the
+lock cannot tell "same process, second handle" from "another writer". Keep
+one handle per journal, or `log.close()` the first before opening again.
+`force_unlock` would mean two handles, which is exactly the fork the lock
+exists to prevent.
 
 **The Python `OSError` message mentions `JournaledLog::force_unlock`, Rust syntax.**
 Same error as above, raised through the binding; the message text comes
@@ -238,8 +240,10 @@ per operator only.
 **`429` / `503` with `Retry-After`.**
 Rate limited (default 16 connections and 600 enrollments per minute per
 address; stricter if many clients share a NAT or proxy). Clients honour
-`Retry-After` up to 60 s. Operators behind a reverse proxy should raise
-`--max-conns-per-ip` and `--enroll-rate`.
+`Retry-After` up to 60 s. Operators behind a reverse proxy should name it
+with `--trusted-proxy <CIDR>`, so each client behind it has its own
+limits. A `503` saying the witness is low on disk space is the disk
+reserve: logs it already holds are still served.
 
 **`404 unknown log`.**
 The witness does not have open enrollment and your origin is not added.
@@ -286,14 +290,27 @@ one organisation is one voice. You need a second organisation:
 
 ## Running a witness
 
-**`witness.lock` names a PID that is alive but is not a witness.**
-PID reuse after a reboot. Stop anything that could be serving this
-directory, delete `witness.lock`, start again. Never run two processes on
-one state directory.
+**`witness.lock is held by pid N, a running process`.**
+Another witness (or `witness add-log`) has this state directory: the lock
+file is held with an OS lock while it runs. In containers the PID is the
+holder's own (usually 1), not one you can look up. Stop the other process
+or container; never run two processes on one state directory. A lock left
+by a crash is not this error: nobody holds it, and the next start takes it
+over with one `taking over a stale witness.lock` line. Only on a filesystem
+without file locks does the witness ask you to delete the file.
 
 **`WARNING: .../witness.key is readable by other users` at start.**
 `chmod 600 witness.key`. The witness still starts; the warning is about
 custody.
+
+**`refusing to serve: logs/ holds N log records, but this witness had cosigned for M logs` (or `the record for ... is at size N, but this witness last cosigned it at size M`).**
+`witness.json` says this key has cosigned further than `logs/` remembers:
+the key was copied or restored without its memory, or records were
+deleted. Serving would let a log the key already cosigned be walked onto a
+fork. Restore `logs/` from a snapshot taken after the last cosignature,
+together with `witness.key` and `witness.json`; or retire the key and
+`init` a new witness. `--i-restored-from-backup-and-accept-the-risk`
+starts it anyway, once, for an operator who is certain.
 
 **I restored `witness.key` from backup and now verifiers dropped my entry.**
 The backup did not include `logs/`, so the witness forgot its heads and
@@ -303,8 +320,19 @@ the key (`init` a new directory, publish the new entry). Back up `witness.key`,
 [Running a witness](Running-a-Witness) §3.
 
 **Clients get `429` constantly behind my TLS proxy.**
-Every client arrives from the proxy's address. Start with
-`--max-conns-per-ip 256 --enroll-rate 6000` (or `fleet.py serve --behind-proxy`).
+Every client arrives from the proxy's address. Name the proxy with
+`--trusted-proxy <the range it connects from>` (and `--client-ip-header
+fly-client-ip` on Fly.io): limits then apply per client again. Raising
+`--max-conns-per-ip 256 --enroll-rate 6000` instead (what `fleet.py serve
+--behind-proxy` does) lets every client in together, and lets one client
+use all of it.
+
+**`GET /health` answers `503 degraded: ...`.**
+Either the last state write failed (a full disk, no inodes left, a
+read-only filesystem: that log got 500 and no cosignature), or the state
+disk is below `--min-free-mib` / `--min-free-inodes`, where new logs and
+new evidence are refused and known logs are still served. Free space (or
+grow the disk); the status clears on its own. `GET /` stays 200.
 
 **`witness verify-evidence` says the file does not prove equivocation (NOT PROVEN, exit 40; 30 before 0.5.0).**
 The file is not two log-signed checkpoints for one size with different

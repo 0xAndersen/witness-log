@@ -8,7 +8,7 @@
 //! |--------|------------|---------------------------------------|
 //! | POST   | /append    | `{"kind":"intent\|result\|memory","payload":<string or JSON>,"outcome":"ok\|error"?}` |
 //! | POST   | /forget    | `{"index":N}`                         |
-//! | POST   | /submit    | `{"directory_path":"..."?,"want":N?,"min":N?}` |
+//! | POST   | /submit    | `{"want":N?,"min":N?,"directory_path":"..."?}` |
 //! | GET    | /dossier   | the current dossier (witnessed if the head is unchanged since the last submit) |
 //! | GET    | /info      | identity, origin, size, root, witnessed size |
 //! | GET    | /health    | `ok`                                  |
@@ -18,6 +18,16 @@
 //! is refused meanwhile. Loopback only unless `--allow-remote`: the
 //! front has no authentication, and whoever can reach it can write to
 //! the agent's history.
+//!
+//! `/submit` reads only directories the operator named with `--directory`
+//! at startup (the first is the default; `directory_path` may pick another
+//! of them, by the same string). Through 0.7.2 a client could name any
+//! path: any readable file was opened and quoted back in the error, a FIFO
+//! wedged every endpoint and SIGTERM, and behind a same-host proxy every
+//! client counted as loopback. It also asks the witnesses without holding
+//! the journal's mutex: the log is read under it, the network round runs
+//! after, so a slow witness no longer stalls `/append`, `/info` and the
+//! rest for minutes.
 
 use crate::http::{self, Request, Response};
 use std::process::ExitCode;
@@ -31,7 +41,9 @@ const USAGE: &str = "usage:
                                       [--identity-seed-env NAME | --identity-seed-file F]
       POST /append  {\"kind\":\"intent|result|memory\",\"payload\":\"...\",\"outcome\":\"ok|error\"?}
       POST /forget  {\"index\":N}
-      POST /submit  {\"directory_path\":\"...\"?,\"want\":N?,\"min\":N?}   (directory_path defaults to --directory)
+      POST /submit  {\"want\":N?,\"min\":N?,\"directory_path\":\"...\"?}
+                    the witnesses of the first --directory; --directory may be repeated, and
+                    directory_path picks one of those (the same string), never another file
       GET  /dossier    GET /info    GET /health
       Binds loopback only unless --allow-remote (there is no authentication).";
 
@@ -58,8 +70,14 @@ struct State {
     /// released before the process exits.
     log: Option<JournaledLog>,
     journal: String,
-    directory_path: Option<String>,
+    /// The `--directory` files, in order; the first is `/submit`'s default.
+    /// The only files `/submit` reads.
+    directories: Vec<String>,
     state_path: String,
+    /// Held for the whole of one `/submit` (not the state mutex, which is
+    /// released during the network round): submissions run one at a time,
+    /// so each reads and writes the client state file in turn.
+    submit_gate: Arc<Mutex<()>>,
     /// The dossier the last successful submit produced, served by GET
     /// /dossier while the head has not moved.
     witnessed: Option<Dossier>,
@@ -102,13 +120,14 @@ fn cmd_serve(args: &[String]) -> ExitCode {
         Ok(s) => s,
         Err(e) => return usage_err(&format!("journal serve: {e}")),
     };
-    let directory_path = crate::flag_value(args, "--directory");
-    if let Some(d) = &directory_path {
+    let directories: Vec<String> = args
+        .windows(2)
+        .filter(|w| w[0] == "--directory")
+        .map(|w| w[1].clone())
+        .collect();
+    for d in &directories {
         // Fail now, not on the first /submit.
-        if let Err(e) = crate::read_input(d)
-            .map_err(|e| e.to_string())
-            .and_then(|s| crate::parse_directory(&s))
-        {
+        if let Err(e) = read_directory(d) {
             eprintln!("{d}: {e}");
             return ExitCode::from(2);
         }
@@ -154,8 +173,9 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     let state = Arc::new(Mutex::new(State {
         log: Some(log),
         journal: journal.clone(),
-        directory_path,
+        directories,
         state_path,
+        submit_gate: Arc::new(Mutex::new(())),
         witnessed: None,
         allow_remote,
         port: bound.port(),
@@ -163,7 +183,7 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     #[cfg(unix)]
     stop_cleanly_on_signal(state.clone());
     let handler = Arc::new(move |req: &Request| route(&state, req));
-    http::serve(listener, 64, 16, handler);
+    http::serve(listener, 64, 16, http::ProxyTrust::default(), handler);
     ExitCode::SUCCESS
 }
 
@@ -251,7 +271,7 @@ fn with_log<T>(s: &mut State, f: impl FnOnce(&mut JournaledLog) -> T) -> Result<
 fn info(state: &Arc<Mutex<State>>) -> Response {
     let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
     let journal = s.journal.clone();
-    let directory_path = s.directory_path.clone();
+    let directory_path = s.directories.first().cloned();
     let witnessed = s
         .witnessed
         .as_ref()
@@ -391,67 +411,96 @@ fn forget(state: &Arc<Mutex<State>>, req: &Request) -> Response {
     }
 }
 
+/// Largest `--directory` file `/submit` reads (a directory of 10,000
+/// witnesses is a few MiB).
+const MAX_DIRECTORY_BYTES: u64 = 16 * 1024 * 1024;
+
+/// An operator's `--directory` file: a regular file, bounded, parsed.
+fn read_directory(path: &str) -> Result<WitnessDirectory, String> {
+    crate::read_regular_file(path, MAX_DIRECTORY_BYTES)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| crate::parse_directory(&raw))
+        .map_err(|e| witness_log_core::echo::bounded(&e))
+}
+
 fn submit(state: &Arc<Mutex<State>>, req: &Request) -> Response {
     let body = match parse_body(req) {
         Ok(b) => b,
         Err(r) => return r,
     };
-    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-    let requested_path = body.get("directory_path").and_then(|p| p.as_str());
-    // A remote caller must not be able to point this process at arbitrary
-    // files; it gets the directory the operator configured.
-    if requested_path.is_some() && !req.peer.ip().is_loopback() {
-        return json_err(403, "directory_path may only be set by a loopback client");
-    }
-    let Some(dir_path) = requested_path
-        .map(str::to_string)
-        .or_else(|| s.directory_path.clone())
-    else {
-        return json_err(
-            400,
-            "no directory: pass directory_path or start with --directory",
-        );
-    };
-    let directory: WitnessDirectory = match crate::read_input(&dir_path)
-        .map_err(|e| e.to_string())
-        .and_then(|raw| crate::parse_directory(&raw))
-    {
-        Ok(d) => d,
-        Err(e) => return json_err(400, format!("{dir_path}: {e}")),
-    };
     let want = body.get("want").and_then(|w| w.as_u64());
-    let contact: Vec<witness_log_network::WitnessEntry> = match want {
-        Some(w) => {
-            let identity = match s.log.as_ref() {
-                Some(l) => l.log().identity_pubkey_hex(),
-                None => return json_err(503, "shutting down"),
-            };
-            let picked = witness_log_network::select_diverse_witnesses(
-                &directory,
-                &identity,
-                usize::try_from(w).unwrap_or(usize::MAX),
-                true,
-            );
-            picked.into_iter().cloned().collect()
-        }
-        None => directory.witnesses.clone(),
-    };
     let min = match body.get("min") {
-        None | Some(serde_json::Value::Null) => crate::witness_cmd::default_min(contact.len()),
+        None | Some(serde_json::Value::Null) => None,
         Some(m) => match m.as_u64() {
-            Some(n) => usize::try_from(n).unwrap_or(usize::MAX),
+            Some(n) => Some(usize::try_from(n).unwrap_or(usize::MAX)),
             None => return json_err(400, "min must be a non-negative integer"),
         },
     };
-    let state_path = s.state_path.clone();
-    let result = with_log(&mut s, |log| {
-        crate::witness_cmd::submit_log(log.log(), &directory, &contact, &state_path)
-    });
-    let report = match result {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => return json_err(409, e),
-        Err(r) => return r,
+    let (directories, gate) = {
+        let s = state.lock().unwrap_or_else(|e| e.into_inner());
+        (s.directories.clone(), s.submit_gate.clone())
     };
+    // Only a file the operator listed is ever read; a client may pick one
+    // of those by name, never another path.
+    let dir_path = match body.get("directory_path") {
+        None | Some(serde_json::Value::Null) => match directories.first() {
+            Some(d) => d.clone(),
+            None => return json_err(400, "no directory: start journal serve with --directory"),
+        },
+        Some(serde_json::Value::String(p)) if directories.contains(p) => p.clone(),
+        Some(other) => {
+            let shown = match other {
+                serde_json::Value::String(p) => witness_log_core::echo::quoted(p),
+                _ => "a non-string value".to_string(),
+            };
+            return json_err(
+                400,
+                format!(
+                    "directory_path {shown} is not one of the directories this server was \
+                     started with (--directory). /submit reads only those; leave \
+                     directory_path out to use the first."
+                ),
+            );
+        }
+    };
+    let _one_submission_at_a_time = gate.lock().unwrap_or_else(|e| e.into_inner());
+    let directory = match read_directory(&dir_path) {
+        Ok(d) => d,
+        Err(e) => {
+            return json_err(
+                400,
+                format!("{}: {e}", witness_log_core::echo::quoted(&dir_path)),
+            )
+        }
+    };
+    // Under the state mutex: only what the submission takes from the log.
+    let (plan, state_path) = {
+        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+        let state_path = s.state_path.clone();
+        match with_log(&mut s, |log| {
+            crate::witness_cmd::plan_submission(log.log(), &state_path)
+        }) {
+            Ok(Ok(plan)) => (plan, state_path),
+            Ok(Err(e)) => return json_err(409, e),
+            Err(r) => return r,
+        }
+    };
+    let contact: Vec<witness_log_network::WitnessEntry> = match want {
+        Some(w) => witness_log_network::select_diverse_witnesses(
+            &directory,
+            plan.identity(),
+            usize::try_from(w).unwrap_or(usize::MAX),
+            true,
+        )
+        .into_iter()
+        .cloned()
+        .collect(),
+        None => directory.witnesses.clone(),
+    };
+    let min = min.unwrap_or_else(|| crate::witness_cmd::default_min(contact.len()));
+    // The network round, without the state mutex: every other endpoint
+    // keeps answering while witnesses are slow.
+    let report = crate::witness_cmd::run_submission(plan, &directory, &contact, &state_path);
     let ctx = witness_log_network::VerifyContext {
         expected_identity_pubkey: Some(&report.dossier.identity_pubkey),
         trusted_directory: Some(&directory),
@@ -468,7 +517,8 @@ fn submit(state: &Arc<Mutex<State>>, req: &Request) -> Response {
         .verdict;
     let ok = report.refused_422 == 0 && report.cosigned >= min;
     if report.cosigned > 0 {
-        s.witnessed = Some(report.dossier.clone());
+        // /dossier serves it only while the head is still this one.
+        state.lock().unwrap_or_else(|e| e.into_inner()).witnessed = Some(report.dossier.clone());
     }
     let doc = serde_json::json!({
         "ok": ok,

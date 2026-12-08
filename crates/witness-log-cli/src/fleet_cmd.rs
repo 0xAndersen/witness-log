@@ -29,8 +29,9 @@
 //!
 //! Not implemented in the prototype: `c2sp.org/tlog-tiles` serving (an
 //! auditor walks entries with `GET /proof/<index>`), batching or rate
-//! limits per agent, and retention. The server holds every entry and leaf
-//! hash in memory (a few hundred bytes per entry) and rebuilds them from
+//! limits per agent, and retention. The server holds every entry, its leaf
+//! hash and the hashes of the complete subtrees above them in memory (a few
+//! hundred bytes per entry), so a proof is O(log² n) hashes; it rebuilds them from
 //! `entries` at start.
 //!
 //! State layout (`<dir>`):
@@ -46,8 +47,9 @@
 use crate::http::{self, Request, Response};
 use crate::witness_cmd::{
     acquire_lock_at, atomic_write, atomic_write_shared, cosign_one, default_min,
-    post_add_checkpoint, record_evidence, submit_log, Lock, SubmitError,
+    post_add_checkpoint, submit_log, untrusted_text, Lock, SubmitError,
 };
+use crate::witness_limits::{EvidenceLimits, EvidenceStore, Reserve};
 use base64ct::{Base64, Encoding};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
@@ -62,7 +64,7 @@ use witness_log_core::c2sp::{
     canonical_origin, identity_from_canonical_origin, Checkpoint, NoteSignature, SignedNote,
     VerifierKey,
 };
-use witness_log_core::merkle::{leaf_hash, MerkleTree};
+use witness_log_core::merkle::{leaf_hash, MerkleTree, SubtreeCache};
 use witness_log_network::fleet::{decode_canonical_base64, valid_fleet_origin, FleetAnchor};
 use witness_log_network::tlog_witness::{AddCheckpointOutcome, AddCheckpointRequest, KnownLog};
 use witness_log_network::{Dossier, WitnessDirectory};
@@ -170,14 +172,7 @@ fn load_config_and_key(dir: &Path) -> Result<(FleetConfig, SigningKey), String> 
     if !valid_fleet_origin(&cfg.origin) {
         return Err(format!("{}: invalid origin {:?}", p.display(), cfg.origin));
     }
-    let kp = dir.join("fleet.key");
-    let s = fs::read_to_string(&kp).map_err(|e| format!("{}: {e}", kp.display()))?;
-    let seed = zeroize::Zeroizing::new(
-        hex::decode(s.trim())
-            .ok()
-            .and_then(|b| <[u8; 32]>::try_from(b).ok())
-            .ok_or_else(|| format!("{}: not a 32-byte hex seed", kp.display()))?,
-    );
+    let seed = crate::witness_cmd::read_seed_file(&dir.join("fleet.key"))?;
     let key = SigningKey::from_bytes(&seed);
     if !cfg
         .pubkey_hex
@@ -322,6 +317,10 @@ struct Entries {
     /// Base64 of each entry, as stored and served.
     lines: Vec<String>,
     tree: MerkleTree,
+    /// Every complete subtree's hash, beside `tree`: an inclusion proof
+    /// (`GET /proof`, every append) is O(log² n) hashes from it, where
+    /// `tree` recomputes O(n) from its leaves, all under the server mutex.
+    proofs: SubtreeCache,
     /// Agent origin -> (the latest checkpoint appended for it, as the
     /// witness state machine holds it; that entry's index).
     agents: HashMap<String, (KnownLog, u64)>,
@@ -346,6 +345,7 @@ fn load_entries(dir: &Path) -> Result<Entries, String> {
     let mut e = Entries {
         lines: Vec::new(),
         tree: MerkleTree::new(),
+        proofs: SubtreeCache::new(),
         agents: HashMap::new(),
         complete_len: complete_len as u64,
         file_len: raw.len() as u64,
@@ -359,6 +359,7 @@ fn load_entries(dir: &Path) -> Result<Entries, String> {
         let identity =
             identity_from_canonical_origin(&cp.origin).ok_or_else(|| bad("not an agent origin"))?;
         let index = e.tree.append(leaf_hash(&bytes));
+        e.proofs.append(leaf_hash(&bytes));
         let newer = e
             .agents
             .get(&cp.origin)
@@ -451,7 +452,7 @@ fn anchor_json(
         }
     };
     let proof = e
-        .tree
+        .proofs
         .inclusion_proof(index, size)
         .ok_or("entry outside the tree")?;
     let parsed = SignedNote::parse(&note).map_err(|e| e.to_string())?;
@@ -481,6 +482,8 @@ struct FleetServer {
     entries: Entries,
     file: fs::File,
     max_origins: usize,
+    /// `evidence/`, with the witness's default caps and disk reserve.
+    evidence: EvidenceStore,
     appended: u64,
     refused_forks: u64,
     started: u64,
@@ -517,6 +520,7 @@ impl FleetServer {
         self.entries.complete_len = self.entries.file_len;
         self.entries.lines.push(line.trim_end().to_string());
         self.appended += 1;
+        self.entries.proofs.append(leaf_hash(entry));
         Ok(self.entries.tree.append(leaf_hash(entry)))
     }
 }
@@ -577,7 +581,6 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     };
     let lock = match acquire_lock_at(
         &dir.join("fleet.lock"),
-        "fleet log",
         "Two fleet log processes on one state directory could append two different histories.",
     ) {
         Ok(l) => l,
@@ -658,6 +661,7 @@ fn cmd_serve(args: &[String]) -> ExitCode {
         entries,
         file,
         max_origins,
+        evidence: EvidenceStore::open(&dir, EvidenceLimits::default(), Reserve::default()),
         appended: 0,
         refused_forks: 0,
         started: now_s(),
@@ -681,6 +685,9 @@ fn cmd_serve(args: &[String]) -> ExitCode {
             let mut last = 0u64;
             loop {
                 std::thread::sleep(every);
+                // A copy of the leaf hashes (32 bytes an entry, no hashing)
+                // is all this takes under the mutex; the round's proofs are
+                // computed from the copy, outside it.
                 let tree = s
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -717,7 +724,7 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     }
     let port = bound.port();
     let handler = Arc::new(move |req: &Request| route(&server, req, allow_remote, port));
-    http::serve(listener, 256, 16, handler);
+    http::serve(listener, 256, 16, http::ProxyTrust::default(), handler);
     ExitCode::SUCCESS
 }
 
@@ -839,7 +846,7 @@ fn add_entry(server: &Arc<Mutex<FleetServer>>, req: &Request) -> Response {
     let s = &mut *guard;
     if !s.lock.still_ours() {
         eprintln!(
-            "FATAL: {}/fleet.lock no longer names this process -- another process took over \
+            "FATAL: {}/fleet.lock no longer carries this process's token -- another process took over \
              this state directory. Exiting without appending anything further.",
             s.dir.display()
         );
@@ -892,7 +899,8 @@ fn add_entry(server: &Arc<Mutex<FleetServer>>, req: &Request) -> Response {
             let proven = equivocation.is_some();
             if let Some(proof) = equivocation {
                 s.refused_forks += 1;
-                record_evidence(&s.dir, &proof);
+                s.evidence
+                    .record(&proof, Some(http::enroll_key(req.client)));
             }
             Response::text(
                 422,
@@ -1225,10 +1233,12 @@ fn anchor_in_fleet(
             Duration::from_secs(10),
         )?;
         if status != 200 {
+            // The fleet log is a remote party: its body goes out bounded and
+            // on one line, so it cannot print lines of its own.
             return Err(format!(
                 "fleet log GET /proof/{}: HTTP {status}: {}",
                 r.entry_index,
-                String::from_utf8_lossy(&resp).trim()
+                untrusted_text(&String::from_utf8_lossy(&resp))
             )
             .into());
         }
@@ -1399,13 +1409,14 @@ mod tests {
             .open(dir.join(ENTRIES))
             .unwrap();
         Arc::new(Mutex::new(FleetServer {
-            lock: acquire_lock_at(&dir.join("fleet.lock"), "fleet log", "test").unwrap(),
+            lock: acquire_lock_at(&dir.join("fleet.lock"), "test").unwrap(),
             dir: dir.to_path_buf(),
             cfg,
             key,
             entries,
             file,
             max_origins,
+            evidence: EvidenceStore::open(dir, EvidenceLimits::default(), Reserve::default()),
             appended: 0,
             refused_forks: 0,
             started: 0,
@@ -1450,6 +1461,8 @@ mod tests {
                 path: "/add-entry".into(),
                 body,
                 peer: "127.0.0.1:9".parse().unwrap(),
+                client: "127.0.0.1".parse().unwrap(),
+                client_headers: Default::default(),
                 host: None,
                 origin: None,
             },

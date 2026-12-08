@@ -17,15 +17,19 @@ use std::process::ExitCode;
 use witness_log_core::merkle::leaf_hash;
 use witness_log_network::{Dossier, VerifyContext};
 
+/// The first and last 8 characters of a hash or key from a dossier, on
+/// one line (a value of 16 characters or fewer is kept whole, and a line
+/// break in it must not start a line of the dossier's own).
 fn short(hexstr: &str) -> String {
     let chars: Vec<char> = hexstr.chars().collect();
-    if chars.len() > 16 {
+    let cut = if chars.len() > 16 {
         let head: String = chars[..8].iter().collect();
         let tail: String = chars[chars.len() - 8..].iter().collect();
         format!("{head}…{tail}")
     } else {
         hexstr.to_string()
-    }
+    };
+    witness_log_core::echo::one_line(&cut)
 }
 
 fn load(path: &str) -> Result<Dossier, String> {

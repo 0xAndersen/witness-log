@@ -6,6 +6,9 @@
 #       --url https://witness.example --compute hetzner
 #   docker compose -f deploy/witness/docker-compose.yml up -d
 #
+# (Or skip the `run` line and set WITNESS_ORG and WITNESS_URL in the
+# environment or an .env file: the first `up` then initialises /state.)
+#
 # Back up the `state` volume as one unit (key + logs/), never the key alone.
 
 services:
@@ -14,11 +17,20 @@ services:
       context: ../..
       dockerfile: deploy/witness/Dockerfile
     restart: unless-stopped
-    # Only the proxy reaches the witness, and every client arrives from the
-    # proxy's address, so the per-IP limits are raised here (the image's
-    # default command keeps them, for direct exposure).
-    command: ["witness", "serve", "/state", "--listen", "0.0.0.0:7380", "--open-enrollment",
-              "--max-conns-per-ip", "256", "--enroll-rate", "6000"]
+    # No `command:`: the image's entrypoint serves /state itself, and takes
+    # the volume's lock first, so a second container on this volume is
+    # refused before it starts. (Until 0.7.3 a `command:` here started the
+    # witness directly, past that lock.)
+    environment:
+      WITNESS_ORG: ${WITNESS_ORG:-}
+      WITNESS_URL: ${WITNESS_URL:-}
+      WITNESS_COMPUTE: ${WITNESS_COMPUTE:-}
+      # Only Caddy reaches port 7380 (it is exposed to the compose network,
+      # not published), and it connects from a private address. Trusting
+      # those ranges means per-client limits (16 connections, 600 new logs a
+      # minute) apply to each client Caddy forwards in X-Forwarded-For, not
+      # to Caddy as a whole.
+      WITNESS_TRUSTED_PROXY: "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
     volumes:
       - state:/state
     expose:

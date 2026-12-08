@@ -472,7 +472,7 @@ agent, retention.
 ## journal serve
 
 ```
-witness-log journal serve <journal> [--listen 127.0.0.1:7390] [--directory trusted.json]
+witness-log journal serve <journal> [--listen 127.0.0.1:7390] [--directory trusted.json]...
                           [--state <file>] [--allow-remote] [--identity-seed-env NAME | --identity-seed-file F]
 ```
 
@@ -488,14 +488,21 @@ rebinding) would reach it, and local programs send neither. Bodies up to 64 KiB.
 |---|---|---|---|
 | POST | `/append` | `{"kind":"intent"\|"result"\|"memory","payload":<string or JSON value>,"outcome":"ok"\|"error"?}` | `index`, `leaf_type`, `payload_hash`, `committed_payload`, `tree_size`, `root` |
 | POST | `/forget` | `{"index":N}` | `forgotten`, `tombstone_index`, `tree_size`, `root`; 404 out of range, 409 nothing to erase |
-| POST | `/submit` | `{"directory_path":"..."?,"want":N?,"min":N?}` | `ok`, `cosigned`, `contacted`, `refused_422`, `min`, `verdict`, `witnesses`; 200 ok, 422 a witness refused, 503 below min |
+| POST | `/submit` | `{"want":N?,"min":N?,"directory_path":"..."?}` | `ok`, `cosigned`, `contacted`, `refused_422`, `min`, `verdict`, `witnesses`; 200 ok, 422 a witness refused, 503 below min |
 | GET | `/dossier` | | the witnessed dossier while the head is unchanged since the last successful submit, else the current unwitnessed one |
 | GET | `/info` | | `identity`, `origin`, `tree_size`, `root`, `directory`, `witnessed_size`, `witnessed_cosignatures` |
 | GET | `/health` | | `ok` |
 
 A string `payload` is committed as its UTF-8 bytes; any other JSON value
-as compact JSON. `directory_path` defaults to `--directory` and may only
-be set by a loopback client. `want` contacts a diversity-aware subset
+as compact JSON. `/submit` reads only the directories given with
+`--directory` (repeatable; the first is the default, and is checked at
+start to be a regular file that parses): `directory_path`, if sent, must
+be one of those strings, and anything else is a 400 that opens nothing.
+(Through 0.7.2 a client could name any path; a readable file was quoted
+back in the error and a FIFO stopped every endpoint.) The witnesses are
+asked without holding the journal, so `/append`, `/info` and the rest
+answer while a submit waits, and each witness gets at most 120 s,
+retries included. `want` contacts a diversity-aware subset
 (`select_diverse_witnesses`) instead of the whole directory; `min`
 defaults to `max(2, contacted/2 + 1)`. Errors are `{"error":"..."}` with
 400 for bad input.
@@ -570,7 +577,7 @@ key, an agent origin that names a different key, or an unreadable
 
 ```
 witness-log witness init <dir> --name <key-name> [--org <operator>] [--url <public-url>] [--compute <provider>] [--json]
-witness-log witness serve <dir> [--listen 127.0.0.1:7380] [--open-enrollment] [--max-logs N] [--max-conns N] [--max-conns-per-ip N] [--enroll-rate N]
+witness-log witness serve <dir> [--listen 127.0.0.1:7380] [--open-enrollment] [--max-logs N] [--max-conns N] [--max-conns-per-ip N] [--enroll-rate N] [--evidence-rate N] [--trusted-proxy CIDR]... [--client-ip-header x-forwarded-for|fly-client-ip] [--max-evidence-mib N] [--max-evidence-files N] [--min-free-mib N] [--min-free-inodes N] [--i-restored-from-backup-and-accept-the-risk]
 witness-log witness add-log <dir> <origin> <log-vkey>
 witness-log witness info <http://witness-url>
 witness-log witness submit <journal> --directory <trusted.json> [--out dossier.json] [--state F] [--min N] [--allow-partial] [--identity-seed-env NAME | --identity-seed-file F]
@@ -582,7 +589,19 @@ entry; `--json` prints one object instead (`identity`, `vkey`, `org`,
 `name`, `url`, `data_dir`, `entry`) and nothing else on stdout. `serve`
 runs a `c2sp.org/tlog-witness` witness: persists every cosigned head
 before replying, refuses forks with 422, records proven equivocation
-under `evidence/`. `info` prints a witness's `GET /`; its
+under `evidence/` (at most `--max-evidence-mib`, default 64, and
+`--max-evidence-files`, default 10,000; at most `--evidence-rate`, default
+60, per client a minute). Below `--min-free-mib` (64) or
+`--min-free-inodes` (4,096) free on the state disk it enrolls no new log
+(503) and keeps no new evidence, while known logs keep advancing; `GET
+/health` is then `503 degraded: <reason>`, as after a failed state write.
+`--trusted-proxy <CIDR>` (repeatable) names a reverse proxy: from those
+peers only, per-client limits apply to the client in `X-Forwarded-For`
+(the rightmost address outside the trusted ranges) or, with
+`--client-ip-header fly-client-ip`, in `Fly-Client-IP` ([Running a
+witness](Running-a-Witness#behind-a-reverse-proxy)). `add-log` takes the
+witness's lock (stop `serve` first) and refuses a vkey that is not the key
+a canonical origin names. `info` prints a witness's `GET /`; its
 `directory_entry` is the file to add to `registry/witnesses/`
 (`witness-log witness info <url> | jq .directory_entry`). `submit` is
 documented above. `verify-evidence` checks
