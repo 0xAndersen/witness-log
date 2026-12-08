@@ -1,10 +1,10 @@
 /**
  * Generates each template into a temp dir with `--local` (file: links to
  * this checkout's packages, which must be built: `npm run build` in
- * clients/node and clients/ai-sdk), installs it, runs its tests and `npm
- * start`, and checks the dossier it wrote verifies. Runs the templates'
- * `src/verify.mjs` against a dossier two operators cosigned, with every
- * flag `witness-log verify` takes and typos of them.
+ * clients/node and clients/ai-sdk) and `--install`, runs its tests and
+ * `npm start`, and checks the dossier it wrote verifies. Runs the
+ * templates' `src/verify.mjs` against a dossier two operators cosigned,
+ * with every flag `witness-log verify` takes and typos of them.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -14,6 +14,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { npmInstallCommand } from "../bin/create-witness-log.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const bin = join(here, "..", "bin", "create-witness-log.js");
@@ -31,6 +33,39 @@ function run(cmd, args, cwd) {
 }
 
 describe("create-witness-log", () => {
+  it("runs npm install without spawning npm.cmd unshelled (EINVAL on Windows since Node 20.12.2)", () => {
+    const execPath = "/opt/node/bin/node";
+    const onDisk = (...paths) => (p) => paths.includes(p);
+    const npmCli = "/opt/node/lib/node_modules/npm/bin/npm-cli.js";
+    const winNpmCli = "/opt/node/bin/node_modules/npm/bin/npm-cli.js";
+    // The npm that launched us (npm create / npm exec set npm_execpath).
+    assert.deepEqual(npmInstallCommand({ platform: "win32", env: { npm_execpath: "/npm/bin/npm-cli.js" }, execPath, exists: onDisk("/npm/bin/npm-cli.js") }), {
+      command: execPath,
+      args: ["/npm/bin/npm-cli.js", "install"],
+      shell: false,
+    });
+    // npm next to node.exe (the Windows installer's layout), or under the prefix (Unix).
+    assert.deepEqual(npmInstallCommand({ platform: "win32", env: {}, execPath, exists: onDisk(winNpmCli) }).args, [winNpmCli, "install"]);
+    assert.deepEqual(npmInstallCommand({ platform: "linux", env: {}, execPath, exists: onDisk(npmCli) }).args, [npmCli, "install"]);
+    // yarn's or pnpm's npm_execpath is not npm's CLI and is not run with npm's arguments.
+    const yarn = { npm_execpath: "/yarn/bin/yarn.js" };
+    assert.deepEqual(npmInstallCommand({ platform: "win32", env: yarn, execPath, exists: () => true }).args, [winNpmCli, "install"]);
+    // Nothing found: a fixed command line through the shell on Windows, nothing user-supplied in it.
+    assert.deepEqual(npmInstallCommand({ platform: "win32", env: yarn, execPath, exists: onDisk("/yarn/bin/yarn.js") }), { command: "npm.cmd install", args: [], shell: true });
+    assert.deepEqual(npmInstallCommand({ platform: "linux", env: yarn, execPath, exists: onDisk("/yarn/bin/yarn.js") }), { command: "npm", args: ["install"], shell: false });
+    // The command that failed: a batch file without a shell.
+    for (const env of [{}, yarn, { npm_execpath: "/npm/bin/npm-cli.js" }]) {
+      for (const exists of [() => false, () => true]) {
+        const c = npmInstallCommand({ platform: "win32", env, execPath, exists });
+        assert.equal(/\.(cmd|bat)$/i.test(c.command) && !c.shell, false, JSON.stringify(c));
+      }
+    }
+    // On this machine it finds a real npm-cli.js.
+    const local = npmInstallCommand();
+    assert.equal(local.command, process.execPath);
+    assert.match(local.args[0], /npm-cli\.js$/);
+  });
+
   it("prints usage and refuses unknown templates", () => {
     const help = run(process.execPath, [bin, "--help"]);
     assert.equal(help.code, 0);
@@ -45,16 +80,18 @@ describe("create-witness-log", () => {
       const parent = mkdtempSync(join(tmpdir(), "cwl-"));
       const dir = join(parent, `my-${template}-agent`);
       try {
-        const gen = run(process.execPath, [bin, dir, "--template", template, "--local", clients]);
+        // --install runs npm through npmInstallCommand(): npm's CLI script under this Node.
+        const gen = run(process.execPath, [bin, dir, "--template", template, "--local", clients, "--install"]);
         assert.equal(gen.code, 0, gen.out);
         assert.match(gen.out, /Created .* from the/);
         const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
         assert.equal(pkg.name, `my-${template}-agent`);
         assert.match(pkg.dependencies["@witness-log/node"], /^file:/);
-        assert.equal(existsSync(join(dir, ".gitignore")), true);
-
-        const install = run(npm, ["install", "--no-package-lock"], dir);
-        assert.equal(install.code, 0, install.out);
+        assert.equal(existsSync(join(dir, "node_modules", "@witness-log", "node", "package.json")), true, "installed");
+        const ignored = readFileSync(join(dir, ".gitignore"), "utf8").split("\n");
+        for (const p of [".env", ".env.*", "*.jsonl", "*.salts", "*.payloads", "*.witnesses.json", "*.witnessed.json", "*.lock", "*.seed", "*seed.hex", "*.key"]) {
+          assert.ok(ignored.includes(p), `.gitignore lacks ${p}`);
+        }
 
         const test = run(npm, ["test"], dir);
         assert.equal(test.code, 0, test.out);

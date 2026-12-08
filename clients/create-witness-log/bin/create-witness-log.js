@@ -92,10 +92,39 @@ export function create(opts) {
   writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
 
   if (opts.install) {
-    const r = spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", ["install"], { cwd: dir, stdio: "inherit" });
+    const { command, args, shell } = npmInstallCommand();
+    const r = spawnSync(command, args, { cwd: dir, stdio: "inherit", shell });
+    if (r.error) throw new Error(`npm install could not start: ${r.error.message}`);
     if (r.status !== 0) throw new Error(`npm install failed with ${r.status}`);
   }
   return dir;
+}
+
+/**
+ * How to run `npm install`. On Windows `npm` is `npm.cmd`, a batch file,
+ * and Node refuses to spawn one without a shell since 20.12.2 / 18.20.2
+ * (CVE-2024-27980; spawnSync fails with EINVAL). So npm's own JavaScript
+ * entry point runs under this Node, with no shell and no batch file: the
+ * npm that launched us (`npm_execpath`, set by `npm create` / `npm exec`),
+ * or the npm installed next to this Node. Only when neither exists does
+ * Windows fall back to a shell, and then the command line is the fixed
+ * string `npm.cmd install`: the project directory goes in as `cwd`, never
+ * into the command, so nothing a user typed is parsed by cmd.exe.
+ * Elsewhere `npm` is an executable and runs as before.
+ */
+export function npmInstallCommand({ platform = process.platform, env = process.env, execPath = process.execPath, exists = existsSync } = {}) {
+  const nodeDir = dirname(execPath);
+  const candidates = [
+    env.npm_execpath,
+    join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"), // Windows installer layout
+    join(nodeDir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"), // Unix prefix layout
+  ];
+  for (const c of candidates) {
+    // Only npm's own CLI script: npm_execpath can name yarn's or pnpm's, which take other arguments.
+    if (typeof c === "string" && basename(c) === "npm-cli.js" && exists(c)) return { command: execPath, args: [c, "install"], shell: false };
+  }
+  if (platform === "win32") return { command: "npm.cmd install", args: [], shell: true };
+  return { command: "npm", args: ["install"], shell: false };
 }
 
 const invokedDirectly = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
