@@ -23,7 +23,7 @@ User=witness-log
 Group=witness-log
 ExecStart=/usr/local/bin/witness-log witness serve /var/lib/witness-log/w1 \
     --listen 127.0.0.1:7380 --open-enrollment \
-    --max-conns-per-ip 256 --enroll-rate 6000
+    --trusted-proxy 127.0.0.1/32 --trusted-proxy ::1/128
 Restart=always
 RestartSec=2
 # SIGTERM releases the lock cleanly; after SIGKILL the next start recovers it.

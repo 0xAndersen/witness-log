@@ -19,7 +19,8 @@ User=witness-log
 Group=witness-log
 EnvironmentFile=/etc/witness-log/%i.env
 ExecStart=/usr/local/bin/witness-log witness serve /var/lib/witness-log/%i \
-    --listen ${LISTEN} --open-enrollment --max-conns-per-ip 256 --enroll-rate 6000
+    --listen ${LISTEN} --open-enrollment \
+    --trusted-proxy 127.0.0.1/32 --trusted-proxy ::1/128
 Restart=always
 RestartSec=2
 KillSignal=SIGTERM

@@ -160,7 +160,7 @@ equal). `sha256sum -c` failing means the file is not the released unit:
 stop.
 
 ```sh
-UNIT_SHA256=76fb303c1656ccdd11254cfdfdedcf94037c633f1ce6014ea707060284f95073
+UNIT_SHA256=3c8ebb697c61e0713f1ff6af51acd1e58bdcaa7da72b122be727f4fa289f5de9
 curl -fsSL -o witness-log-witness.service \
   "https://raw.githubusercontent.com/0xAndersen/witness-log/$VER/deploy/witness/witness-log-witness.service" \
   && echo "$UNIT_SHA256  witness-log-witness.service" | sha256sum -c - \

@@ -45,7 +45,14 @@
 #   capabilities.
 # - PORT tells Render which port to route to; the witness listens on 7380.
 #   Render terminates TLS, so every request arrives from Render's proxy:
-#   WITNESS_BEHIND_PROXY=1 raises the per-address limits accordingly.
+#   WITNESS_BEHIND_PROXY=1 raises the per-address limits accordingly. Once
+#   you know the address range Render's proxy connects from, set
+#   WITNESS_TRUSTED_PROXY to it so limits apply per real client instead.
+# - WITNESS_SERVE_FLAGS caps logs at 50,000: a 1 GB ext4 disk has 65,536
+#   inodes, and the witness refuses new logs before it runs out.
+# - The health check is GET /, which answers while the witness serves.
+#   /health turns 503 when the disk is nearly full (known logs still
+#   advance); watch it yourself rather than letting Render act on it.
 # - The public URL (https://<service>.onrender.com) reaches the witness as
 #   RENDER_EXTERNAL_URL; the entrypoint uses it as the witness's URL and key
 #   name on the first start, which follows the button at once. To use your
@@ -62,7 +69,7 @@ services:
     plan: 0.5c-512mb
     dockerfilePath: ./deploy/witness/Dockerfile
     dockerContext: .
-    healthCheckPath: /health
+    healthCheckPath: /
     numInstances: 1
     autoDeployTrigger: "off"
     disk:
@@ -76,6 +83,8 @@ services:
         value: render
       - key: WITNESS_BEHIND_PROXY
         value: "1"
+      - key: WITNESS_SERVE_FLAGS
+        value: "--max-logs 50000"
       - key: PORT
         value: "7380"
       - key: WITNESS_IMAGE_USER

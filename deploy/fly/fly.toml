@@ -26,6 +26,10 @@
   WITNESS_COMPUTE = "fly.io"
   # Fly's proxy terminates TLS; every request arrives from its address.
   WITNESS_BEHIND_PROXY = "1"
+  # Once you know the range Fly's proxy connects from, set
+  # WITNESS_TRUSTED_PROXY to it and WITNESS_CLIENT_IP_HEADER = "fly-client-ip"
+  # so limits apply per real client. A 1 GB volume has 65,536 inodes:
+  WITNESS_SERVE_FLAGS = "--max-logs 50000"
 
 # The whole witness: witness.key, witness.json and logs/. One volume, one
 # Machine, never more: a second Machine would be a second witness with its
@@ -50,7 +54,9 @@
     grace_period = "15s"
     interval = "30s"
     method = "GET"
-    path = "/health"
+    # GET / answers while the witness serves; /health turns 503 when the
+    # disk is nearly full, which a restart would not fix.
+    path = "/"
     timeout = "5s"
 
 [[vm]]

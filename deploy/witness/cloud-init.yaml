@@ -82,7 +82,7 @@ write_files:
       # systemd runs as root) is checked against this pin as well; CI fails
       # if the pin and the file drift. Set it in /etc/witness-log/env only
       # if you pin a WL_REF whose unit differs.
-      UNIT_SHA256="${UNIT_SHA256:-76fb303c1656ccdd11254cfdfdedcf94037c633f1ce6014ea707060284f95073}"
+      UNIT_SHA256="${UNIT_SHA256:-3c8ebb697c61e0713f1ff6af51acd1e58bdcaa7da72b122be727f4fa289f5de9}"
       CADDY_VERSION="${CADDY_VERSION:-2.11.7}"
       CADDY_SUMS_SHA256="${CADDY_SUMS_SHA256:-}"
       REPO=0xAndersen/witness-log

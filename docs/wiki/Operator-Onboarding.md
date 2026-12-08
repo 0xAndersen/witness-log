@@ -304,7 +304,7 @@ sudo useradd --system --home /var/lib/witness-log --shell /usr/sbin/nologin witn
 sudo install -d -o witness-log -g witness-log -m 0700 /var/lib/witness-log
 sudo -u witness-log witness-log witness init /var/lib/witness-log/w1 \
     --name witness.example.org/w1 --org "Your Org" --url https://witness.example.org --compute hetzner
-UNIT_SHA256=76fb303c1656ccdd11254cfdfdedcf94037c633f1ce6014ea707060284f95073
+UNIT_SHA256=3c8ebb697c61e0713f1ff6af51acd1e58bdcaa7da72b122be727f4fa289f5de9
 curl -fsSL -o witness-log-witness.service \
     "https://raw.githubusercontent.com/0xAndersen/witness-log/$VER/deploy/witness/witness-log-witness.service" \
   && echo "$UNIT_SHA256  witness-log-witness.service" | sha256sum -c - \

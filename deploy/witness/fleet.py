@@ -83,7 +83,9 @@ def cmd_serve(a: argparse.Namespace) -> int:
     bind = a.bind or fleet.get("bind", "127.0.0.1")
     extra = ["--open-enrollment"] if a.open_enrollment else []
     if a.behind_proxy:
-        extra += ["--max-conns-per-ip", "256", "--enroll-rate", "6000"]
+        # The proxy runs on this host: trust it, and the witness keys its
+        # per-client limits on the X-Forwarded-For address it adds.
+        extra += ["--trusted-proxy", "127.0.0.1/32", "--trusted-proxy", "::1/128"]
     procs: dict[str, subprocess.Popen] = {}
     logs: dict[str, object] = {}
     stopping = False
@@ -164,7 +166,7 @@ def main() -> int:
     s = sub.add_parser("serve")
     s.add_argument("root")
     s.add_argument("--open-enrollment", action="store_true")
-    s.add_argument("--behind-proxy", action="store_true", help="raise per-IP limits for a reverse proxy")
+    s.add_argument("--behind-proxy", action="store_true", help="trust a reverse proxy on this host (127.0.0.1, ::1) and key limits on the client it forwards")
     s.add_argument("--bind", default=None)
     st = sub.add_parser("status")
     st.add_argument("root")

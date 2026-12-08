@@ -322,10 +322,9 @@ the key (`init` a new directory, publish the new entry). Back up `witness.key`,
 **Clients get `429` constantly behind my TLS proxy.**
 Every client arrives from the proxy's address. Name the proxy with
 `--trusted-proxy <the range it connects from>` (and `--client-ip-header
-fly-client-ip` on Fly.io): limits then apply per client again. Raising
-`--max-conns-per-ip 256 --enroll-rate 6000` instead (what `fleet.py serve
---behind-proxy` does) lets every client in together, and lets one client
-use all of it.
+fly-client-ip` on Fly.io): limits then apply per client again. (`fleet.py serve --behind-proxy` does this for a proxy on the same host.)
+Raising `--max-conns-per-ip 256 --enroll-rate 6000` instead lets every
+client in together, and lets one client use all of it.
 
 **`GET /health` answers `503 degraded: ...`.**
 Either the last state write failed (a full disk, no inodes left, a

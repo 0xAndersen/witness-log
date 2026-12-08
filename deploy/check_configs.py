@@ -38,7 +38,7 @@ RENDER_FORK = "https://render.com/deploy?repo=https://github.com/<you>/witness-l
 RENDER_UPSTREAM = re.compile(r"render\.com/deploy\?repo=https://github\.com/0xAndersen/witness-log(?!/tree/v\d)")
 
 STATE = "/state"
-HEALTH = "/health"
+HEALTH = "/"
 ROOT_START = "0:0"
 
 
