@@ -3,29 +3,41 @@
 # Published as ghcr.io/0xandersen/witness-log by .github/workflows/docker.yml:
 #
 #   docker run -d --name witness-log --restart unless-stopped -p 7380:7380 \
-#     -v witness-log:/state -e WITNESS_ORG="Your Org" ghcr.io/0xandersen/witness-log:latest
+#     -v witness-log:/state -e WITNESS_ORG="Your Org" ghcr.io/0xandersen/witness-log:0.7.2
 #
-# Build it yourself (context is this directory):
+# Build it yourself (context is this directory). VERSION is required and
+# must be a release tag; there is no "latest":
 #
-#   docker build -f deploy/witness/Dockerfile.release --build-arg VERSION=v0.3.5 deploy/witness
+#   docker build -f deploy/witness/Dockerfile.release --build-arg VERSION=v0.7.2 deploy/witness
 #
 # The binary for each TARGETARCH comes from, in order:
 #   1. bin/<TARGETARCH>/witness-log in the build context, if present (CI puts
-#      a verified or natively built binary there; so can you);
-#   2. the release tarball for VERSION, checked against the release's SHA256SUMS.
+#      a binary there whose release SHA256SUMS passed the build-provenance
+#      check, or one compiled from the tag; so can you);
+#   2. the release tarball for VERSION, checked against the release's
+#      SHA256SUMS. That file comes from the same release, so this alone
+#      does not detect replaced release assets: check SHA256SUMS's build
+#      provenance first (SECURITY.md, "Verifying a release") and put the
+#      binary in bin/, or pass SUMS_SHA256, the SHA-256 of the SHA256SUMS
+#      you verified, and the build refuses any other.
 # Every RUN executes on the build platform, so a multi-arch build needs no
 # QEMU: the target-arch stage only copies files.
 #
 # From-source builds: use ./Dockerfile instead. BASE exists so the image can
-# be built where Docker Hub is unreachable (any glibc >= 2.34 image works).
+# be built where Docker Hub is unreachable (any glibc >= 2.34 image with bash works).
 
 ARG BASE=debian:bookworm-slim
 FROM --platform=$BUILDPLATFORM ${BASE} AS fetch
 ARG TARGETARCH
-ARG VERSION=latest
+ARG VERSION
+ARG SUMS_SHA256=
 ARG REPO=0xAndersen/witness-log
 COPY . /ctx
-RUN set -eu; \
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+RUN case "${VERSION:-}" in \
+      v[0-9]*.[0-9]*.[0-9]*) ;; \
+      *) echo "set --build-arg VERSION=<release tag>, e.g. v0.7.2 (no default, no latest); got '${VERSION:-}'" >&2; exit 1 ;; \
+    esac; \
     mkdir -p /out /state-skel; \
     if [ -f "/ctx/bin/${TARGETARCH}/witness-log" ]; then \
       echo "using bin/${TARGETARCH}/witness-log from the build context"; \
@@ -34,14 +46,17 @@ RUN set -eu; \
       apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null; \
       case "$TARGETARCH" in amd64) triple=x86_64-unknown-linux-gnu ;; arm64) triple=aarch64-unknown-linux-gnu ;; \
         *) echo "unsupported TARGETARCH $TARGETARCH" >&2; exit 1 ;; esac; \
-      if [ "$VERSION" = latest ]; then \
-        VERSION=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1); \
-      fi; \
       asset="witness-log-${VERSION}-${triple}.tar.gz"; \
-      cd /tmp; \
+      cd /tmp || exit 1; \
       curl -fsSLO "https://github.com/${REPO}/releases/download/${VERSION}/${asset}" \
         || { echo "release ${VERSION} has no ${asset}; put a binary at bin/${TARGETARCH}/witness-log" >&2; exit 1; }; \
       curl -fsSLO "https://github.com/${REPO}/releases/download/${VERSION}/SHA256SUMS"; \
+      if [ -n "$SUMS_SHA256" ]; then \
+        echo "${SUMS_SHA256}  SHA256SUMS" | sha256sum -c - \
+          || { echo "SHA256SUMS of ${VERSION} does not match SUMS_SHA256; refusing it" >&2; exit 1; }; \
+      else \
+        echo "WARNING: SHA256SUMS of ${VERSION} is not pinned (SUMS_SHA256) and its build provenance is not checked here" >&2; \
+      fi; \
       grep " ${asset}\$" SHA256SUMS | sha256sum -c -; \
       tar xzf "$asset" ./witness-log; \
       mv witness-log /out/witness-log; \
@@ -50,7 +65,7 @@ RUN set -eu; \
     cp /ctx/docker-entrypoint.sh /out/docker-entrypoint.sh; chmod 0755 /out/docker-entrypoint.sh
 
 FROM ${BASE}
-ARG VERSION=latest
+ARG VERSION
 LABEL org.opencontainers.image.title="witness-log witness" \
       org.opencontainers.image.description="c2sp.org/tlog-witness witness for witness-log agent audit logs" \
       org.opencontainers.image.source="https://github.com/0xAndersen/witness-log" \

@@ -6,9 +6,13 @@ name: action-test
 # tampered copy, reported with fail-on: never), DIVERGED (a contradicted
 # known head), the split-view exit 11 with and without allow-sub-majority,
 # CONSISTENT-UNWITNESSED, UNANCHORED and usage errors. The matrix job pins
-# version v0.5.0 so it is reproducible; the resolution job leaves `version`
-# empty (with `uses: ./` there is no action ref, so it resolves the latest
-# release) and checks that a version before v0.5.0 is refused.
+# version v0.6.1, the oldest release the action runs and the first with
+# build provenance, so it is reproducible and checks provenance (bound to
+# the tag's commit) on all three systems; the resolution job leaves
+# `version` empty (with `uses: ./` there is no action ref, so it resolves
+# the latest release, whose provenance must verify) and checks the
+# refusals: a version before v0.6.1, and verify-provenance: false for a
+# resolved release; and that an explicit opt-out is honoured with a warning.
 
 on:
   push:
@@ -32,7 +36,7 @@ permissions:
 
 jobs:
   pinned:
-    name: v0.5.0 on ${{ matrix.os }}
+    name: v0.6.1 on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -69,7 +73,7 @@ jobs:
         id: sample
         uses: ./
         with:
-          version: v0.5.0
+          version: v0.6.1
           dossier: examples/sample-dossier.json
           identity: ${{ steps.fx.outputs.sample-id }}
           directory: examples/trusted-directory.json
@@ -79,7 +83,7 @@ jobs:
         id: golden
         uses: ./
         with:
-          version: v0.5.0
+          version: v0.6.1
           dossier: clients/go/testdata/c2sp/a.json
           identity: ${{ steps.fx.outputs.a-id }}
           directory: clients/go/testdata/c2sp/trusted.json
@@ -88,7 +92,7 @@ jobs:
         id: tampered
         uses: ./
         with:
-          version: v0.5.0
+          version: v0.6.1
           dossier: .action-test/tampered.json
           identity: ${{ steps.fx.outputs.a-id }}
           directory: clients/go/testdata/c2sp/trusted.json
@@ -99,7 +103,7 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
-          version: v0.5.0
+          version: v0.6.1
           dossier: clients/go/testdata/c2sp/a.json
           identity: ${{ steps.fx.outputs.a-id }}
           directory: clients/go/testdata/c2sp/trusted.json
@@ -114,7 +118,7 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
-          version: v0.5.0
+          version: v0.6.1
           dossier: clients/go/testdata/c2sp/a.json
           identity: ${{ steps.fx.outputs.a-id }}
           directory: .action-test/six.json
@@ -124,7 +128,7 @@ jobs:
         id: split_ok
         uses: ./
         with:
-          version: v0.5.0
+          version: v0.6.1
           dossier: clients/go/testdata/c2sp/a.json
           identity: ${{ steps.fx.outputs.a-id }}
           directory: .action-test/six.json
@@ -135,7 +139,7 @@ jobs:
         id: unwitnessed
         uses: ./
         with:
-          version: v0.5.0
+          version: v0.6.1
           dossier: clients/go/testdata/c2sp/a.json
           identity: ${{ steps.fx.outputs.a-id }}
           directory: .action-test/six.json
@@ -145,7 +149,7 @@ jobs:
         id: unanchored
         uses: ./
         with:
-          version: v0.5.0
+          version: v0.6.1
           dossier: clients/go/testdata/c2sp/a.json
           fail-on: never
 
@@ -154,7 +158,7 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
-          version: v0.5.0
+          version: v0.6.1
           dossier: .action-test/does-not-exist.json
           fail-on: never
 
@@ -163,7 +167,7 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
-          version: v0.5.0
+          version: v0.6.1
           dossier: clients/go/testdata/c2sp/a.json
           fail-on: sometimes
 
@@ -212,7 +216,7 @@ jobs:
             else echo "::error title=action-test::$1 report '$path': $2 is not true"; fails=$((fails + 1)); fi
           }
 
-          expect sample success version=v0.5.0 verdict=WITNESSED exit-code=0 identity-pinned=true \
+          expect sample success version=v0.6.1 provenance=verified verdict=WITNESSED exit-code=0 identity-pinned=true \
             directory-pinned=true split-view-unsafe=false valid-receipts=3 independent-operators=2
           report sample '.verdict == "WITNESSED" and .min_witnesses_used == 2'
           expect golden success verdict=WITNESSED exit-code=0 identity-pinned=true directory-pinned=true \
@@ -261,27 +265,55 @@ jobs:
           identity: ${{ steps.want.outputs.a-id }}
           directory: clients/go/testdata/c2sp/trusted.json
 
-      - name: A version before v0.5.0 is refused
+      - name: A version before v0.6.1 (no build provenance) is refused
         id: old
         continue-on-error: true
         uses: ./
         with:
-          version: v0.4.3
+          version: v0.6.0
           dossier: clients/go/testdata/c2sp/a.json
+
+      - name: verify-provenance false is refused for a resolved release
+        id: resolved_optout
+        continue-on-error: true
+        uses: ./
+        with:
+          dossier: clients/go/testdata/c2sp/a.json
+          verify-provenance: false
+
+      - name: verify-provenance false with an explicit version runs, unchecked
+        id: explicit_optout
+        uses: ./
+        with:
+          version: v0.6.1
+          dossier: clients/go/testdata/c2sp/a.json
+          identity: ${{ steps.want.outputs.a-id }}
+          directory: clients/go/testdata/c2sp/trusted.json
+          verify-provenance: false
 
       - name: Check
         env:
           WANT: ${{ steps.want.outputs.tag }}
           GOT: ${{ steps.latest.outputs.version }}
           VERDICT: ${{ steps.latest.outputs.verdict }}
+          PROVENANCE: ${{ steps.latest.outputs.provenance }}
           OLD_OUTCOME: ${{ steps.old.outcome }}
           OLD_VERSION: ${{ steps.old.outputs.version }}
+          RESOLVED_OPTOUT_OUTCOME: ${{ steps.resolved_optout.outcome }}
+          RESOLVED_OPTOUT_VERDICT: ${{ steps.resolved_optout.outputs.verdict }}
+          EXPLICIT_OPTOUT_PROVENANCE: ${{ steps.explicit_optout.outputs.provenance }}
+          EXPLICIT_OPTOUT_VERDICT: ${{ steps.explicit_optout.outputs.verdict }}
         run: |
           set -uo pipefail
           fails=0
           check() { if [ "$2" = "$3" ]; then echo "ok    $1 = '$3'"; else echo "::error title=action-test::$1: got '$2', want '$3'"; fails=$((fails + 1)); fi; }
           check "resolved version" "$GOT" "$WANT"
           check "verdict with the resolved version" "$VERDICT" WITNESSED
-          check "v0.4.3 outcome" "$OLD_OUTCOME" failure
-          check "v0.4.3 version output" "$OLD_VERSION" ""
+          check "provenance of the resolved version" "$PROVENANCE" verified
+          check "v0.6.0 outcome" "$OLD_OUTCOME" failure
+          check "v0.6.0 version output" "$OLD_VERSION" ""
+          check "resolved + verify-provenance false outcome" "$RESOLVED_OPTOUT_OUTCOME" failure
+          check "resolved + verify-provenance false verdict" "$RESOLVED_OPTOUT_VERDICT" ""
+          check "explicit + verify-provenance false provenance" "$EXPLICIT_OPTOUT_PROVENANCE" skipped
+          check "explicit + verify-provenance false verdict" "$EXPLICIT_OPTOUT_VERDICT" WITNESSED
           [ "$fails" -eq 0 ]

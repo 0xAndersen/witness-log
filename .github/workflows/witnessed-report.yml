@@ -19,10 +19,15 @@ on:
         default: "2"
         type: string
       version:
-        description: "witness-log release to use (latest or a tag like v0.3.5)"
+        description: "witness-log release to use (latest or a tag like v0.7.2). latest must resolve to v0.6.1 or later and always has its build provenance checked"
         required: false
         default: latest
         type: string
+      allow_unattested:
+        description: "Run an explicitly named release older than v0.6.1, which has no build provenance (only its own SHA256SUMS is checked)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -51,10 +56,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION_IN: ${{ inputs.version }}
+          ALLOW_UNATTESTED: ${{ inputs.allow_unattested }}
         run: |
           set -euo pipefail
-          tag="$VERSION_IN"
-          if [ "$tag" = latest ]; then tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" -q .tag_name); fi
+          # A release found as latest was chosen by whoever can mark one as
+          # latest, so it must be v0.6.1 or later and pass the provenance
+          # check; only a release named here may be older, and only with
+          # allow_unattested.
+          tag="$VERSION_IN"; resolved=false
+          if [ "$tag" = latest ]; then tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" -q .tag_name); resolved=true; fi
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::version must be latest or a tag like v1.2.3"; exit 1; }
           attested() { # v0.6.1 and later carry build provenance from release.yml
             local c=${1#v}; c=${c%%-*}; local a b p; IFS=. read -r a b p <<< "$c"
@@ -65,8 +75,13 @@ jobs:
           curl -fsSLO "https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag/$asset"
           curl -fsSLO "https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag/SHA256SUMS"
           if attested "$tag"; then
-            gh attestation verify SHA256SUMS --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --deny-self-hosted-runners
+            WL_REPO="$GITHUB_REPOSITORY" ../.github/scripts/verify-release.sh "$tag" SHA256SUMS > /dev/null
+          elif [ "$resolved" = true ]; then
+            echo "::error::the release marked latest is $tag, older than v0.6.1, so it has no build provenance; refused. Name a release with version."; exit 1
+          elif [ "$ALLOW_UNATTESTED" = true ]; then
+            echo "::warning::$tag predates build provenance (v0.6.1): running it because allow_unattested is set; only its own SHA256SUMS is checked, which does not detect replaced release assets"
+          else
+            echo "::error::$tag predates build provenance (v0.6.1); set allow_unattested to run it with only its own SHA256SUMS checked"; exit 1
           fi
           grep " $asset\$" SHA256SUMS | sha256sum -c -
           tar xzf "$asset" ./witness-log
@@ -136,8 +151,9 @@ jobs:
           src="$RUNNER_TEMP/report/$OUT"
           [ -f "$src" ] || src="$RUNNER_TEMP/report/$(basename "$OUT")"
           install -D -m 0644 "$src" "$OUT"
-          git config user.name "0xAndersen"
-          git config user.email "321999970+0xAndersen@users.noreply.github.com"
+          # The workflow's bot is the author, never a person's account.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "$OUT"
           git commit -m "reports: first independent WITNESSED verdict against the public registry"
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
