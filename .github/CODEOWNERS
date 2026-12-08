@@ -1,0 +1,13 @@
+# Review required from the maintainer for what decides trust, publishing
+# and deployment. CODEOWNERS only requests the review; it is enforced by
+# branch protection on main ("Require review from Code Owners", RELEASING.md).
+# A later line wins over an earlier one for the same path.
+
+/registry/          @0xAndersen
+/.github/           @0xAndersen
+/action.yml         @0xAndersen
+/deploy/            @0xAndersen
+/render.yaml        @0xAndersen
+/.dockerignore      @0xAndersen
+/RELEASING.md       @0xAndersen
+/SECURITY.md        @0xAndersen

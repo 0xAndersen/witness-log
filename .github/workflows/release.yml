@@ -1,19 +1,26 @@
 # Release: runs when a version tag (v*) is pushed, or on manual dispatch
-# with the version to release (the workflow then creates the tag itself
-# on the dispatched commit). Either way the tag must equal the workspace
-# version in Cargo.toml, checked first, so a mistyped release cannot
-# publish mismatched artifacts.
+# from main with the version to release (the workflow then creates the tag
+# itself on the dispatched commit). Either way, before anything is built:
+#   - the tag must equal the workspace version in Cargo.toml, so a
+#     mistyped release cannot publish mismatched artifacts;
+#   - a dispatch must run on refs/heads/main, and its tag must not exist;
+#   - the commit must be on main (an ancestor of origin/main);
+#   - no GitHub release may exist for the tag: assets are never replaced.
+# And nothing is published (PyPI, the GitHub release, the Go module tag)
+# unless the gates pass on this exact commit: the workspace tests, debug
+# and release, and cargo-deny (.github/workflows/cargo-deny.yml).
 #
 # Builds portable Python wheels (manylinux/musllinux, macOS, Windows; one
 # abi3 wheel per platform covers CPython 3.9+), an sdist, and CLI binaries;
 # publishes the Python package to PyPI via Trusted Publishing (no API token
-# stored in the repo), and attaches everything to a GitHub Release.
+# stored in the repo), and attaches everything to a GitHub Release with a
+# build-provenance attestation on every asset.
 #
 # One-time setup on pypi.org before the first tag: Publishing -> add a
 # "pending publisher" for project `witness-log`, owner `0xAndersen`,
 # repository `witness-log`, workflow `release.yml`, environment `pypi`.
-# crates.io publishing stays manual (see RELEASING.md): it needs a human to
-# run `cargo publish` in dependency order.
+# crates.io is published afterwards by publish-crates.yml (RELEASING.md),
+# which checks this workflow's attestation for the tag first.
 
 name: release
 
@@ -23,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release, e.g. v0.3.3 (must match Cargo.toml version)"
+        description: "Tag to release, e.g. v0.7.2 (must match Cargo.toml version; run from main)"
         required: true
         type: string
 
@@ -35,19 +42,70 @@ env:
 
 jobs:
   check:
-    name: tag matches Cargo.toml version
+    name: new tag, on main, matches Cargo.toml
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0 # every branch and tag: origin/main and the tag list
       - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || fail "tag '$RELEASE_TAG' must look like v1.2.3"
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch)
+              [ "$GITHUB_REF" = refs/heads/main ] \
+                || fail "dispatch release.yml from main (this run is on $GITHUB_REF); a release is cut from a commit on main"
+              # This run creates the tag at $GITHUB_SHA; an existing tag
+              # means the version was released (or tagged) already.
+              if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null; then
+                fail "tag $RELEASE_TAG already exists; a version is released once"
+              fi
+              ;;
+            push)
+              [ "$GITHUB_REF" = "refs/tags/$RELEASE_TAG" ] || fail "unexpected ref $GITHUB_REF for tag $RELEASE_TAG"
+              ;;
+            *) fail "release.yml runs only on a pushed tag or a dispatch from main" ;;
+          esac
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || fail "$GITHUB_SHA is not on main; release only commits that are on main"
+          # Never touch an existing release: its assets and attestations
+          # stay what they were.
+          if out=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" 2>&1); then
+            fail "a GitHub release for $RELEASE_TAG already exists; its assets are never replaced"
+          elif ! grep -q 'HTTP 404' <<< "$out"; then
+            fail "could not check for an existing release of $RELEASE_TAG: $out"
+          fi
           v=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
-          echo "Cargo.toml version: $v   release tag: $RELEASE_TAG"
-          test "v$v" = "$RELEASE_TAG" || { echo "::error::tag $RELEASE_TAG does not match Cargo.toml version $v"; exit 1; }
+          echo "Cargo.toml version: $v   release tag: $RELEASE_TAG   commit: $GITHUB_SHA"
+          test "v$v" = "$RELEASE_TAG" || fail "tag $RELEASE_TAG does not match Cargo.toml version $v"
           pv=$(grep -m1 '^version' crates/witness-log-python/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
-          test "$pv" = "$v" || { echo "::error::Python crate version $pv differs from workspace $v"; exit 1; }
+          test "$pv" = "$v" || fail "Python crate version $pv differs from workspace $v"
+
+  # The CI gates, on the commit being released. Builds run alongside them;
+  # every publishing job needs both.
+  deny:
+    needs: check
+    uses: ./.github/workflows/cargo-deny.yml
+
+  test:
+    name: workspace tests (debug and release)
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: cargo test (debug)
+        run: cargo test --workspace --locked
+      - name: cargo test (release)
+        run: cargo test --workspace --locked --release
 
   wheels:
     name: wheel ${{ matrix.os }} ${{ matrix.target }}
@@ -120,21 +178,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --locked -p witness-log-cli --target ${{ matrix.target }}
+      - name: Build
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked -p witness-log-cli --target "$TARGET"
       - name: Package
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EXE: ${{ matrix.exe }}
         run: |
           mkdir -p out
-          cp target/${{ matrix.target }}/release/${{ matrix.exe }} out/
+          cp "target/$TARGET/release/$EXE" out/
           cp LICENSE README.md out/
-          tar czf witness-log-${RELEASE_TAG}-${{ matrix.target }}.tar.gz -C out .
+          tar czf "witness-log-${RELEASE_TAG}-${TARGET}.tar.gz" -C out .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cli-${{ matrix.target }}
           path: witness-log-*.tar.gz
 
   publish-pypi:
-    needs: [wheels, sdist]
+    needs: [wheels, sdist, deny, test]
     runs-on: ubuntu-24.04
     environment: pypi
     permissions:
@@ -151,13 +216,13 @@ jobs:
         with:
           name: sdist
           path: dist
-      - run: ls -la dist && test "$(ls dist | grep -vcE '\.whl$|^witness_log-.*\.tar\.gz$')" = 0
+      - run: ls -la dist && test "$(find dist -maxdepth 1 -type f ! -name '*.whl' ! -name 'witness_log-*.tar.gz' | wc -l)" = 0
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: dist
 
   github-release:
-    needs: [wheels, sdist, cli]
+    needs: [wheels, sdist, cli, deny, test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -169,22 +234,40 @@ jobs:
           path: assets
           merge-multiple: true
       - name: Checksums
-        run: cd assets && sha256sum * > SHA256SUMS && cat SHA256SUMS
-      # SLSA build provenance for every asset: `gh attestation verify
-      # <file> --repo 0xAndersen/witness-log` proves it was built by this
-      # workflow from this commit, not uploaded by hand.
+        run: cd assets && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      # SLSA build provenance for every asset: `gh attestation verify <file>
+      # --repo 0xAndersen/witness-log --signer-workflow
+      # 0xAndersen/witness-log/.github/workflows/release.yml --source-digest
+      # <commit of the tag>` proves this workflow built it from that commit,
+      # not that someone uploaded it by hand.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        id: attest
         with:
           subject-path: assets/*
+      # The same attestation as a Sigstore bundle on the release, so it can
+      # be verified without a GitHub login or API (sigstore-python or
+      # cosign against the public Sigstore instance; SECURITY.md). One
+      # bundle covers every asset above, SHA256SUMS included.
+      - name: Sigstore bundle as a release asset
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          test -s "$BUNDLE" || { echo "::error::attest-build-provenance wrote no bundle"; exit 1; }
+          cp "$BUNDLE" "assets/witness-log-${RELEASE_TAG}.sigstore.json"
       - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
         with:
           # On manual dispatch there is no tag yet: the action creates it
           # at this commit. Tags created with the Actions token do not
-          # re-trigger this workflow, so a dispatch never runs twice.
+          # re-trigger this workflow, so a dispatch never runs twice. The
+          # check job refused an existing release; overwrite_files: false
+          # keeps that true if one appears meanwhile.
           tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: ${{ github.sha }}
           name: witness-log ${{ env.RELEASE_TAG }}
           files: assets/*
+          overwrite_files: false
+          fail_on_unmatched_files: true
           generate_release_notes: true
       - name: Tag the Go module so `go get .../clients/go@vX.Y.Z` resolves
         env:

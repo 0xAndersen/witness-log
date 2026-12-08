@@ -1,0 +1,43 @@
+name: cargo-deny
+
+# Advisories, licenses, bans and sources (deny.toml) for the three Cargo
+# workspaces: the root, the Python binding and the Node binding.
+#
+#   weekly    a new RUSTSEC advisory against a locked dependency shows up
+#             within a week even when nothing is pushed (ci.yml runs the
+#             same checks on every push and pull request)
+#   release   release.yml calls this on the commit it is about to publish,
+#             and publishes nothing unless it passes
+
+on:
+  schedule:
+    - cron: "41 6 * * 1" # Mondays 06:41 UTC
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  deny:
+    name: cargo-deny (advisories, licenses, bans, sources)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+        with:
+          command: check
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+        with:
+          command: check
+          manifest-path: crates/witness-log-python/Cargo.toml
+          arguments: --all-features --config deny.toml
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+        with:
+          command: check
+          manifest-path: clients/node/Cargo.toml
+          arguments: --all-features --config deny.toml
