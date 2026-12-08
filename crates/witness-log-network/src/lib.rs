@@ -2278,6 +2278,22 @@ impl WitnessPolicy {
         }
         if let Some(max_age) = self.max_checkpoint_age_ms {
             let k = self.min_independent_operators.max(1);
+            // The per-operator times are not serialized: a report read back
+            // from JSON has none, though its quorum says independent
+            // operators cosigned. Refuse rather than fall back to the
+            // subject's own timestamp.
+            if let Some(q) = report.quorum.as_ref() {
+                if q.distinct_independent_operators >= k
+                    && q.independent_witness_times_ms.is_empty()
+                {
+                    return Err(format!(
+                        "this report carries no per-operator witness times (one read back from JSON?), \
+                         though {} independent operator(s) cosigned: evaluate a report straight from \
+                         verification so freshness rests on their receipts",
+                        q.distinct_independent_operators
+                    ));
+                }
+            }
             let witness_corroborated_ms = report
                 .quorum
                 .as_ref()
@@ -2463,10 +2479,17 @@ mod policy_tests {
         // predates witnessed_at_ms tracking). Staleness must still be
         // checked, falling back to the self-asserted checkpoint time, and
         // the resulting message must say so rather than silently passing.
-        let policy = WitnessPolicy::production();
+        let mut policy = WitnessPolicy::production();
         let mut report = mock_report(Verdict::Witnessed, 3, 0.75, 0.67, 0);
         report.quorum.as_mut().unwrap().newest_trusted_witness_ms = None;
         report.quorum.as_mut().unwrap().independent_witness_times_ms = vec![];
+        // Fewer independent operators than the policy's k: no corroboration.
+        report
+            .quorum
+            .as_mut()
+            .unwrap()
+            .distinct_independent_operators = 0;
+        policy.min_independent_operators = 0;
         let stale_self_asserted = 0; // ancient
         let now = 700_000;
         let err = policy
@@ -2476,6 +2499,18 @@ mod policy_tests {
             err.contains("self-asserted") && err.contains("stale"),
             "must fall back to the self-asserted timestamp and say so when no witness corroboration exists: {err}"
         );
+    }
+
+    #[test]
+    fn a_report_without_per_operator_times_is_refused_not_trusted() {
+        // The times are #[serde(skip)]: a report read back from JSON has
+        // none although independent operators cosigned. Falling back to the
+        // subject's own timestamp there would let it decide freshness.
+        let policy = WitnessPolicy::production();
+        let mut report = mock_report(Verdict::Witnessed, 3, 0.75, 0.67, 0);
+        report.quorum.as_mut().unwrap().independent_witness_times_ms = vec![];
+        let err = policy.evaluate(&report, 699_999, 700_000).unwrap_err();
+        assert!(err.contains("no per-operator witness times"), "{err}");
     }
 
     #[test]
