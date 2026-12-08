@@ -8,6 +8,7 @@ on:
       - "corpus/**"
       - "spec/**"
       - ".github/workflows/go.yml"
+      - ".gitattributes"
   pull_request:
     branches: [main]
     paths:
@@ -15,6 +16,7 @@ on:
       - "corpus/**"
       - "spec/**"
       - ".github/workflows/go.yml"
+      - ".gitattributes"
 
 permissions:
   contents: read
