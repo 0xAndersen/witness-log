@@ -190,8 +190,9 @@ WITNESSED needs two independent organisations in the verifier's directory, so th
 register unlock it for everyone. One line on any always-on box:
 
 ```sh
-docker run -d --name witness-log --restart unless-stopped -p 7380:7380 -v witness-log:/state \
-  -e WITNESS_ORG="Your Org" ghcr.io/0xandersen/witness-log:latest
+docker run -d --name witness-log --restart unless-stopped -p 127.0.0.1:7380:7380 -v witness-log:/state \
+  -e WITNESS_ORG="Your Org" -e WITNESS_URL=https://witness.example.org -e WITNESS_BEHIND_PROXY=1 \
+  ghcr.io/0xandersen/witness-log:0.7.2   # then TLS in front for WITNESS_URL; verify the image: docs/wiki/Operator-Onboarding.md
 ```
 
 Or deploy one on your own account with one click, built from source with its state on a persistent

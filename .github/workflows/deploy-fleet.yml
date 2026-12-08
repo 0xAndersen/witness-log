@@ -53,13 +53,13 @@ on:
         default: ""
         type: string
       wl_version:
-        description: "release tag to install (latest = newest release)"
+        description: "release to install: pinned (the WL_VERSION cloud-init.yaml pins), latest, or a tag like v0.7.2 (its SHA256SUMS is provenance-checked here and pinned into the servers' cloud-init)"
         required: false
-        default: "latest"
+        default: "pinned"
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: fleet
@@ -70,8 +70,14 @@ jobs:
     runs-on: ubuntu-24.04
     environment: fleet
     timeout-minutes: 45
+    permissions:
+      contents: write # the last step commits the registry entries to main
     steps:
+      # No credentials in .git/config: the token reaches git only in the
+      # commit step, after the servers' answers have been validated.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: render cloud-init for this fleet
         shell: bash
@@ -80,6 +86,7 @@ jobs:
           NAME_BASE_IN: ${{ inputs.name_base }}
           PROVIDER_IN: ${{ inputs.provider }}
           WL_VERSION_IN: ${{ inputs.wl_version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           org="$ORG_IN"
@@ -88,11 +95,29 @@ jobs:
           # script inside double quotes: refuse anything a shell would expand.
           [[ ${#org} -le 100 && "$org" =~ ^[A-Za-z0-9\ ._,\'\&()-]+$ ]] || { echo "::error::org may use letters, digits, spaces and . _ , ' & ( ) - (at most 100)"; exit 1; }
           [[ "$NAME_BASE_IN" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || { echo "::error::name_base may use letters, digits and . _ - (at most 63)"; exit 1; }
-          [[ "$WL_VERSION_IN" = latest || "$WL_VERSION_IN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::wl_version must be latest or a tag like v1.2.3"; exit 1; }
           case "$PROVIDER_IN" in hetzner|digitalocean) ;; *) echo "::error::unknown provider"; exit 1 ;; esac
-          python3 - "$org" "$NAME_BASE_IN" "$PROVIDER_IN" "$WL_VERSION_IN" <<'EOF'
+          # The servers install exactly the release whose SHA256SUMS hash is
+          # pinned in their cloud-init. For anything but the file's own pin,
+          # that hash is taken here, after the provenance check.
+          semver='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+          f=deploy/witness/cloud-init.yaml
+          val() { sed -n "s/^ *$1=\"\\([^\"]*\\)\".*/\\1/p" "$f" | head -1; }
+          ver="$WL_VERSION_IN"
+          case "$ver" in
+            pinned) ver=$(val WL_VERSION) ;;
+            latest) ver=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" -q .tag_name) ;;
+          esac
+          [[ "$ver" =~ $semver ]] || { echo "::error::wl_version must be pinned, latest or a tag like v1.2.3 (got '$ver')"; exit 1; }
+          d=$(mktemp -d)
+          curl -fsSL --retry 3 -o "$d/SHA256SUMS" "https://github.com/${GITHUB_REPOSITORY}/releases/download/$ver/SHA256SUMS"
+          WL_REPO="$GITHUB_REPOSITORY" .github/scripts/verify-release.sh "$ver" "$d/SHA256SUMS" > /dev/null
+          sums=$(sha256sum < "$d/SHA256SUMS" | cut -d' ' -f1)
+          if [ "$WL_VERSION_IN" = pinned ] && [ "$(val WL_SUMS_SHA256)" != "$sums" ]; then
+            echo "::error file=$f::WL_SUMS_SHA256 in cloud-init.yaml does not match SHA256SUMS of $ver ($sums); fix the pin or pass wl_version"; exit 1
+          fi
+          python3 - "$org" "$NAME_BASE_IN" "$PROVIDER_IN" "$ver" "$sums" <<'EOF'
           import re, sys
-          org, name_base, compute, ver = sys.argv[1:]
+          org, name_base, compute, ver, sums = sys.argv[1:]
           s = open("deploy/witness/cloud-init.yaml").read()
           def setvar(s, k, v):
               new, n = re.subn(rf'^(\s*{k}=)"[^"]*"', lambda m: f'{m.group(1)}"{v}"', s, count=1, flags=re.M)
@@ -102,10 +127,11 @@ jobs:
           s = setvar(s, "NAME_BASE", name_base)
           s = setvar(s, "COMPUTE", compute)
           s = setvar(s, "WL_VERSION", ver)
+          s = setvar(s, "WL_SUMS_SHA256", sums)
           open("fleet-cloud-init.yaml", "w").write(s)
           EOF
           python3 -c "import yaml; yaml.safe_load(open('fleet-cloud-init.yaml'))"
-          grep -n 'ORG=\|NAME_BASE=\|COMPUTE=\|WL_VERSION=' fleet-cloud-init.yaml | head -4
+          grep -n 'ORG=\|NAME_BASE=\|COMPUTE=\|WL_VERSION=\|WL_SUMS_SHA256=' fleet-cloud-init.yaml | head -5
 
       - name: create servers
         id: create
@@ -202,14 +228,22 @@ jobs:
         shell: bash
         env:
           PROVIDER_IN: ${{ inputs.provider }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git config user.name "0xAndersen"
-          git config user.email "321999970+0xAndersen@users.noreply.github.com"
+          # The workflow's bot is the author, never a person's account.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add registry/witnesses
           if git diff --cached --quiet; then echo "nothing new to commit"; exit 0; fi
           n=$(git diff --cached --name-only | wc -l)
           git commit -q -m "registry: $n project-operated witnesses from deploy-fleet ($PROVIDER_IN)"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          # The header reaches git through its environment only, for the
+          # pull and the push: not in argv, not in any config file.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
           git pull -q --rebase origin main
           git push -q origin HEAD:main
 

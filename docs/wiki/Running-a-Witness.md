@@ -11,18 +11,27 @@ New operator? Start with [Operator onboarding](Operator-Onboarding): one
 click on Render or Fly.io, three two-minute paths on your own machine,
 cost, where to host, how to register.
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/0xAndersen/witness-log)
+Render: from your fork, pinned to a release ([Operator onboarding](Operator-Onboarding#render))
 · Fly.io: [`deploy/fly/README.md`](https://github.com/0xAndersen/witness-log/blob/main/deploy/fly/README.md)
 
 ```sh
-docker run -d --name witness-log --restart unless-stopped -p 7380:7380 \
-  -v witness-log:/state -e WITNESS_ORG="Your Org" ghcr.io/0xandersen/witness-log:latest
+docker run -d --name witness-log --restart unless-stopped -p 127.0.0.1:7380:7380 \
+  -v witness-log:/state -e WITNESS_ORG="Your Org" -e WITNESS_URL=https://witness.example.org \
+  -e WITNESS_BEHIND_PROXY=1 ghcr.io/0xandersen/witness-log:0.7.2
 ```
+
+The witness listens on this machine only; the registry needs an
+`https://` URL, so put a TLS proxy in front for `WITNESS_URL` (Caddy:
+[`AGENT_OPERATOR.md` §4](https://github.com/0xAndersen/witness-log/blob/main/deploy/witness/AGENT_OPERATOR.md#4-put-tls-in-front)).
+A version tag, not `:latest`; check the image's build provenance first
+(`gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.2 --repo
+0xAndersen/witness-log`, full flags in [Operator onboarding](Operator-Onboarding#2-docker-one-line))
+and pin its `@sha256:` digest if you want exactly what you checked.
 
 Full runbook: [`deploy/witness/OPERATORS.md`](https://github.com/0xAndersen/witness-log/blob/main/deploy/witness/OPERATORS.md).
 Agent-executable version: [`deploy/witness/AGENT_OPERATOR.md`](https://github.com/0xAndersen/witness-log/blob/main/deploy/witness/AGENT_OPERATOR.md).
 
-## One witness, five commands
+## One witness, four commands
 
 ```sh
 witness-log witness init ./w1 --name witness.example/w1 --org "Example Org" \
@@ -86,14 +95,21 @@ Current terms, prices and sources: [Operator onboarding](Operator-Onboarding#whe
 
 ## Register
 
-Add the entry `init` printed as `registry/witnesses/<org>-<name>.json` in a
-PR. A running witness serves the same entry at `GET /`:
-`curl -fsS https://<your witness>/ | jq .directory_entry`. CI validates it
-and cross-checks the key against your URL. See
+As soon as it answers over `https://`, add the entry `init` printed in a
+PR from your fork, as `registry/witnesses/<key name>.json` with every
+character other than letters, digits, `.`, `_` and `-` turned into `-`
+(`witness.example/w1` → `witness.example-w1.json`). A running witness
+serves the same entry at `GET /`:
+`curl -fsS https://<your witness>/ | jq .directory_entry`. CI validates
+the file offline only; the maintainer cross-checks the key and
+`operator_org` against your URL (`registry/validate.py --require-live`)
+before merging. The seven days of uptime that make a founding operator
+(GOVERNANCE.md) count after registration. Steps:
+[Operator onboarding](Operator-Onboarding#register). See
 [Getting witnessed](Getting-Witnessed).
 
 ## Status
 
-Every registered witness is probed once an hour:
+Every registered witness is probed every six hours:
 [STATUS.md](https://github.com/0xAndersen/witness-log/blob/status/STATUS.md),
 [status.json](https://raw.githubusercontent.com/0xAndersen/witness-log/status/status.json).

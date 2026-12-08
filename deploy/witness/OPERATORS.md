@@ -140,9 +140,19 @@ One line, any amd64 or arm64 host with Docker:
 
 ```sh
 docker run -d --name witness-log --restart unless-stopped -p 7380:7380 \
-  -v witness-log:/state -e WITNESS_ORG="Your Org" ghcr.io/0xandersen/witness-log:latest
+  -v witness-log:/state -e WITNESS_ORG="Your Org" ghcr.io/0xandersen/witness-log:0.7.2
 docker logs witness-log                 # prints the directory entry
 curl -s http://127.0.0.1:7380/health    # ok
+```
+
+Run a version tag, never `:latest`, and upgrade on purpose. Release images
+from 0.7.2 on carry a build-provenance attestation from `docker.yml`;
+check it first, and to run exactly what you checked, use the digest it
+reports (`ghcr.io/0xandersen/witness-log:0.7.2@sha256:<digest>`):
+
+```sh
+gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.2 --repo 0xAndersen/witness-log \
+  --signer-workflow 0xAndersen/witness-log/.github/workflows/docker.yml --deny-self-hosted-runners
 ```
 
 On first start with an empty `/state` the image runs `witness init` from
@@ -224,16 +234,21 @@ boot; `AGENT_OPERATOR.md` describes it. What is tested, and how:
   gets checked.
 - Offline tolerance: if the public-IP lookup fails the script uses the
   default-route interface address (the lookup is skipped entirely when
-  `HOST` is set); if Caddy cannot be fetched, or its archive does not match
-  the checksum file its GitHub release publishes, the witness keeps serving
-  on `127.0.0.1:7380` without TLS and the log says `WARNING: NO TLS` with
-  the reason. Caddy's checksum file (`caddy_<ver>_checksums.txt`) carries
-  SHA-512 digests, so that is the digest compared; the release is pinned by
-  `CADDY_VERSION` in `/etc/witness-log/env`.
+  `HOST` is set); if Caddy cannot be fetched, or its checksum file does not
+  hash to `CADDY_SUMS_SHA256`, or its archive does not match that file, the
+  witness keeps serving on `127.0.0.1:7380` without TLS and the log says
+  `WARNING: NO TLS` with the reason. Caddy's checksum file
+  (`caddy_<ver>_checksums.txt`) carries SHA-512 digests, so that is the
+  digest compared; the release is pinned by `CADDY_VERSION` and
+  `CADDY_SUMS_SHA256` in `/etc/witness-log/env`. The witness-log binary
+  has no such fallback: a failed download or check stops the bootstrap.
 - Pinned inputs: the systemd unit is fetched from the repo at the release
   tag in `WL_REF` (default: the current release), never from a branch, and
-  is checked to be a unit file before it is installed. `WL_VERSION` pins the
-  witness-log release; `latest` resolves through the GitHub API at boot.
+  must match `UNIT_SHA256`. `WL_VERSION` pins the witness-log release and
+  `WL_SUMS_SHA256` the SHA-256 of its `SHA256SUMS`; there is no `latest`.
+  `deploy-configs.yml` checks both pins against the published releases
+  (and the witness-log one's build provenance) on every change, and
+  RELEASING.md bumps them after each release.
 - Placeholder guard: the bootstrap exits 1 before touching anything if
   `ORG` is still `Your Organisation` (or empty, or `unspecified`). The
   label is the independence signal; a default would be worse than no

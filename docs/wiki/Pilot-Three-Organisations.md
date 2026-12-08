@@ -100,14 +100,19 @@ Expected: exit 0, WITNESSED, `distinct_independent_operators: 2`.
 
 ## 5. Go public
 
-After seven days of uptime, register each witness in the public
+Once each witness answers over `https://`, register it in the public
 [registry](https://github.com/0xAndersen/witness-log/tree/main/registry):
-open a pull request adding `registry/witnesses/<org>-<name>.json` (the
-`entry` object `init --json` printed), or ask the maintainers to run the
-*register-witness* workflow against your URL. The first two outside
-organisations are listed as founding operators in
-[GOVERNANCE.md](https://github.com/0xAndersen/witness-log/blob/main/GOVERNANCE.md#founding-operators),
-and from then on anyone can reach WITNESSED against the public registry.
+open a pull request from your fork adding
+`registry/witnesses/<key name>.json`, with every character other than
+letters, digits, `.`, `_` and `-` turned into `-` (the `entry` object
+`init --json` printed; [Operator onboarding](Operator-Onboarding#register)
+has the command), or ask the maintainers to run the *register-witness*
+workflow against your URL. An organisation is listed as a founding
+operator in
+[GOVERNANCE.md](https://github.com/0xAndersen/witness-log/blob/main/GOVERNANCE.md#founding-operators)
+once its witness has been up on the status page for seven days after
+registration; with the first two, anyone can reach WITNESSED against the
+public registry.
 
 ## What each party is promising
 
