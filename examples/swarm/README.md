@@ -134,3 +134,18 @@ witnesses and all agents. A 3,000-agent run on the same host
 failures, all 100 witnesses up at the end; the p99 of `add-checkpoint`
 rose to 3.7 s because the two cores were saturated by agents and witnesses
 together, not because anything queued inside the witness.
+
+## 0.7.3: 10,000 agents, default and market-weighted
+
+Against the 0.7.3 build, 20 witnesses run by four operators, on 2 CPUs:
+
+| run | agents | operations | expectations | failed |
+|---|---|---|---|---|
+| default mix ([report](reports/outside-10k-0.7.3.md)) | 10,000 | 462,676 | 58,813 | 0 |
+| market-weighted ([report](reports/outside-10k-0.7.3-market-weighted.md), `--weights weights-market.json`) | 10,000 | 167,221 | 62,124 | 0 |
+
+The market-weighted mix leans on coding agents, MCP and TypeScript (as
+agents are built today) and is 2.5 times slower per agent: each Claude Code
+hook event starts a Python process (about 0.2 s at the median), and an MCP
+server session takes about 3.7 s to start. Both fault-injection gates
+(`--inject-fault weak-verifier`, `lax-witness`) fail the run as they must.

@@ -1,0 +1,10 @@
+{
+  "coder": 20, "hook_user": 14, "node_user": 10, "recorder": 10,
+  "mcp_user": 8, "mcp_0_4": 8, "mcp_proxy_user": 6, "journal_serve": 8,
+  "crash_restart": 8, "sealed": 6, "snapshot": 4, "multisession": 4,
+  "auditor": 6, "verifier_only": 4, "strict_verifier": 4, "adversary": 6, "rollback_victim": 2,
+  "go_verifier": 2, "discloser": 3, "support": 4, "researcher": 4, "pipeline": 3,
+  "handoff_pair": 2, "commerce": 1, "trader": 1, "cli_only": 4, "cli_nocode": 4,
+  "submitter": 4, "witnesser": 3, "operator": 1, "big_payload": 2, "c2sp_user": 1,
+  "c2sp_export": 1, "schema": 1, "jcs_user": 1, "evidence_window": 1, "directory_builder": 1
+}
