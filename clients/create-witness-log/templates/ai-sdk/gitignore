@@ -1,6 +1,22 @@
 node_modules/
+dossier.json
+# The journal (the identity seed is in its header unless sealed) and its
+# sidecars: payload salts (with them a low-entropy payload can be guessed
+# and `forget` is undone), stored payloads, witnessing state, lock files.
 *.jsonl
 *.jsonl.*
 *.salts
 *.payloads
-dossier.json
+*.witnesses.json
+*.witnessed.json
+*.lock
+!yarn.lock
+!bun.lock
+# Identity seeds and keys, and environment files that may hold one.
+*.seed
+*seed.hex
+*.key
+*.pem
+.env
+.env.*
+!.env.example

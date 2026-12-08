@@ -1,6 +1,7 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
 import { openLog, verifyDossier, verifyDossierNative, loadWitnessState, saveWitnessState, tempJournalPath, selectWitnesses, type WitnessEntry } from "../src/index.js";
 import { MockWitness } from "./mock-witness.js";
@@ -155,5 +156,143 @@ describe("submit to witnesses (mock tlog-witness servers)", () => {
     const picks = selectWitnesses(directory, "ab".repeat(32), 3);
     assert.equal(picks.length, 3);
     assert.equal(new Set(picks.map((p) => p.operator_org)).size, 3);
+  });
+});
+
+/** An HTTP server on 127.0.0.1 for one test; `handler` answers every request. */
+async function serve(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<{ url: string; server: Server }> {
+  const server = createServer(handler);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const a = server.address();
+  if (typeof a !== "object" || a === null) throw new Error("no address");
+  return { url: `http://127.0.0.1:${a.port}`, server };
+}
+
+function stop(server: Server): Promise<void> {
+  server.closeAllConnections();
+  return new Promise((r) => server.close(() => r()));
+}
+
+function entry(name: string, url: string, byte: string): WitnessEntry {
+  return { name, operator_org: `Org ${name}`, url, pubkey: byte.repeat(32), runtime: "agent", compute_provider: null, is_project_operated: false };
+}
+
+describe("submit: what a hostile witness can make the client do", () => {
+  it("never follows a redirect (302 as GET, 307 as POST) to an address the directory does not list", async () => {
+    // What a directory entry could point the client at: an internal service.
+    const hits: string[] = [];
+    const internal = await serve((req, res) => {
+      hits.push(`${req.method} ${req.url}`);
+      req.resume();
+      res.writeHead(500).end("INTERNAL-ONLY admin panel: token=s3cr3t");
+    });
+    const bouncer = await serve((req, res) => {
+      req.resume();
+      const code = req.url === "/w307/add-checkpoint" ? 307 : 302;
+      res.writeHead(code, { location: `${internal.url}/latest/meta-data/` }).end();
+    });
+    try {
+      const log = openLog(tempJournalPath());
+      log.appendIntent("a");
+      const r = await log.submit([entry("w302", `${bouncer.url}/w302`, "a1"), entry("w307", `${bouncer.url}/w307`, "a2")], { timeoutMs: 5000 });
+      const by = Object.fromEntries(r.outcomes.map((o) => [o.witness, o]));
+      assert.equal(by.w302.status, 302);
+      assert.equal(by.w307.status, 307);
+      for (const o of r.outcomes) assert.match(String(o.error), /redirect not followed/);
+      assert.deepEqual(hits, [], "the internal address was never contacted");
+      assert.equal(JSON.stringify(r).includes("INTERNAL-ONLY"), false);
+      assert.equal(r.cosignatures, 0);
+      log.close();
+    } finally {
+      await Promise.all([stop(internal.server), stop(bouncer.server)]);
+    }
+  });
+
+  it("treats a response a custom fetch reached by following a redirect as a failure", async () => {
+    const log = openLog(tempJournalPath());
+    log.appendIntent("a");
+    const following: typeof fetch = async () => {
+      const res = new Response("— somewhere/else AAAA\n", { status: 200 });
+      Object.defineProperty(res, "redirected", { value: true });
+      return res;
+    };
+    const r = await log.submit([entry("w", "http://witness.invalid", "b1")], { fetch: following });
+    assert.equal(r.outcomes[0].status, 200);
+    assert.match(String(r.outcomes[0].error), /redirect not followed/);
+    assert.equal(r.cosignatures, 0);
+    log.close();
+  });
+
+  it("stops reading a response at 64 KiB instead of buffering whatever the witness sends", async () => {
+    const chunk = Buffer.alloc(1 << 16, 0x61);
+    let written = 0;
+    const flood = await serve((req, res) => {
+      req.resume();
+      res.writeHead(req.url === "/ok/add-checkpoint" ? 200 : 422, { "content-type": "text/plain" });
+      const pump = () => {
+        while (!res.destroyed && written < 1 << 30 && res.write(chunk)) written += chunk.length;
+      };
+      res.on("drain", pump);
+      pump();
+    });
+    try {
+      const log = openLog(tempJournalPath());
+      log.appendIntent("a");
+      const started = Date.now();
+      const r = await log.submit([entry("ok", `${flood.url}/ok`, "c1"), entry("refuse", `${flood.url}/refuse`, "c2")], { timeoutMs: 30_000 });
+      assert.ok(Date.now() - started < 15_000, "returned long before the timeout: the body was not read to the end");
+      const by = Object.fromEntries(r.outcomes.map((o) => [o.witness, o]));
+      assert.equal(by.ok.status, 200);
+      assert.equal(by.refuse.status, 422);
+      for (const o of r.outcomes) assert.match(String(o.error), /larger than 64 KiB/);
+      assert.equal(r.cosignatures, 0);
+      assert.ok(JSON.stringify(r.outcomes).length < 2000);
+      log.close();
+    } finally {
+      await stop(flood.server);
+    }
+  });
+
+  it("applies the timeout to reading the body, not only to the headers", async () => {
+    const trickle = await serve((req, res) => {
+      req.resume();
+      res.writeHead(200, { "content-type": "text/plain" });
+      const t = setInterval(() => res.write("."), 50);
+      res.on("close", () => clearInterval(t));
+    });
+    try {
+      const log = openLog(tempJournalPath());
+      log.appendIntent("a");
+      const started = Date.now();
+      const r = await log.submit([entry("slow", trickle.url, "d1")], { timeoutMs: 700 });
+      assert.ok(Date.now() - started < 5000);
+      assert.equal(r.outcomes[0].status, 0);
+      assert.match(String(r.outcomes[0].error), /timeout|abort/i);
+      log.close();
+    } finally {
+      await stop(trickle.server);
+    }
+  });
+
+  it("keeps a witness's error text to one bounded line", async () => {
+    const noisy = await serve((req, res) => {
+      req.resume();
+      const evil = "line one\r\nline two\n\u001b[31mred\u001b[0m\u202eRTL\u2028next " + "x".repeat(10_000);
+      res.writeHead(req.url === "/refuse/add-checkpoint" ? 422 : 400, { "content-type": "text/plain" }).end(evil);
+    });
+    try {
+      const log = openLog(tempJournalPath());
+      log.appendIntent("a");
+      const r = await log.submit([entry("refuse", `${noisy.url}/refuse`, "e1"), entry("bad", `${noisy.url}/bad`, "e2")]);
+      for (const o of r.outcomes) {
+        const e = String(o.error);
+        assert.match(e, /^(REFUSED \(422\): .*)?line one line two \[31mred \[0m RTL next x+…$/, e.slice(0, 120));
+        assert.equal(/[\u0000-\u001f\u007f\u2028\u202e]/.test(e), false);
+        assert.ok(e.length < 300, `${e.length} characters`);
+      }
+      log.close();
+    } finally {
+      await stop(noisy.server);
+    }
   });
 });

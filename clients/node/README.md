@@ -112,7 +112,12 @@ directory's key over this exact head are counted. State goes to
 refuses (`r.refused`) to submit a journal that does not extend a head
 witnesses already cosigned for this identity: witnesses would keep both
 heads as proof the identity equivocated. Network failures are per-witness
-`outcomes`, never exceptions.
+`outcomes`, never exceptions. A witness answers itself: a redirect is a
+failed outcome (status 3xx, "redirect not followed"), never followed, so an
+entry cannot send the client to an address the directory does not list.
+A response is read up to 64 KiB within `timeoutMs` (default 10 s, the body
+included), and an outcome's `error` is one line of at most about 200
+characters of what the witness said.
 
 The directory is yours, never the dossier's: `{"witnesses": [...]}`, a bare
 array, or a path. The public registry is at `registry/`; for development

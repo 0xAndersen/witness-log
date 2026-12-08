@@ -15,23 +15,29 @@ Templates:
 
 - `plain`: an agent loop using `@witness-log/node` directly (`log.step`
   around two pretend tools, one of which fails), `src/verify.mjs` as a
-  small verifier CLI whose exit code is the verdict, and a `node:test`
+  small verifier CLI with `witness-log verify`'s flags and exit codes (the
+  verdict; 2 for an unknown flag or a missing value), and a `node:test`
   suite that also checks tampering is caught and erasure keeps proofs.
 - `ai-sdk`: the same with the Vercel AI SDK, `witnessTools()` around a
   tool, run against `MockLanguageModelV2` so it works without a provider
   key; swap in a real model when ready.
 
-Options: `--template <plain|ai-sdk>`, `--install` (run `npm install`),
-`--local <dir>` (use the packages from a checkout of `clients/`, for
-development). The generated README explains how to get the record
-cosigned by witnesses.
+Options: `--template <plain|ai-sdk>`, `--install` (run `npm install`:
+npm's own `npm-cli.js` under the running Node, so no shell and no
+`npm.cmd` on Windows), `--local <dir>` (use the packages from a checkout
+of `clients/`, for development). The generated `.gitignore` keeps the
+journal and its sidecars, seeds, keys and `.env` files out of version
+control. The generated README explains how to get the record cosigned by
+witnesses.
 
 ## Tests
 
-`npm test` generates both templates into a temp directory with `--local`,
-installs them, runs their test suites, `npm start` and `npm run verify`,
-and checks the dossier verifies and the journal resumes. It needs
-`clients/node` built first (`npm run build` there).
+`npm test` generates both templates into a temp directory with `--local`
+and `--install`, runs their test suites, `npm start` and `npm run verify`,
+and checks the dossier verifies and the journal resumes; it runs
+`src/verify.mjs` with each flag (and typos of them) against a dossier two
+operators cosigned and checks every exit code. It needs `clients/node`
+built first (`npm run build` there).
 
 ## License
 

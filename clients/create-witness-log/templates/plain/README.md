@@ -51,4 +51,10 @@ const r = await log.submit("trusted.json", { min: 2 });
 if (r.ok) writeFileSync("dossier.json", JSON.stringify(r.dossier));
 ```
 
-and verify with the same directory: `node src/verify.mjs dossier.json --directory trusted.json --min 2`.
+and verify with the same directory: `node src/verify.mjs dossier.json --directory trusted.json --min-witnesses 2`.
+`src/verify.mjs` takes `witness-log verify`'s flags (`--identity`, `--directory`,
+`--threshold`, `--min-witnesses`, `--allow-sub-majority`, `--revocations`,
+`--known-head`, `--evidence`, `--subject-org`, `--accept-fleet-anchor`) and exits with
+its codes: 0 WITNESSED, 11 WITNESSED by fewer than a strict majority of the
+directory, 10 CONSISTENT-UNWITNESSED, 20 UNANCHORED, 30 DIVERGED, 40 INVALID,
+and 2 for an unknown flag, a missing value or an input it cannot read.
