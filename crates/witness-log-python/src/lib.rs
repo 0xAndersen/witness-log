@@ -1929,70 +1929,34 @@ struct PyWitnessService {
     evidence_recorded: Mutex<std::collections::HashSet<String>>,
 }
 
-struct StateLock(std::path::PathBuf);
+/// The state file's lock: an OS lock (flock / LockFileEx) on
+/// `<state_path>.lock`, held while this object lives, plus a per-process
+/// token in the file. A PID alone is not enough: in containers every
+/// witness is PID 1, and a lock naming "our own" PID would look stale.
+struct StateLock(witness_log_core::lockfile::LockFile);
 impl StateLock {
     fn acquire(state_path: &str) -> std::io::Result<Self> {
-        use std::io::Write;
+        use witness_log_core::lockfile::{LockError, LockFile};
         let p = std::path::PathBuf::from(format!("{state_path}.lock"));
-        for _ in 0..2 {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&p)
-            {
-                Ok(mut f) => {
-                    writeln!(f, "{}", std::process::id())?;
-                    f.sync_all()?;
-                    let lock = Self(p);
-                    // Settle, then confirm we still hold it (two processes
-                    // racing over one stale lock).
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    if !lock.still_ours() {
-                        std::mem::forget(lock);
-                        return Err(std::io::Error::other("lost a race for the state lock"));
-                    }
-                    return Ok(lock);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let pid = std::fs::read_to_string(&p).unwrap_or_default();
-                    let pid = pid.trim().to_string();
-                    #[cfg(target_os = "linux")]
-                    {
-                        if !pid.is_empty()
-                            && pid.bytes().all(|b| b.is_ascii_digit())
-                            && !std::path::Path::new(&format!("/proc/{pid}")).exists()
-                            && std::fs::read_to_string(&p).unwrap_or_default().trim() == pid
-                        {
-                            let _ = std::fs::remove_file(&p);
-                            continue;
-                        }
-                    }
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::AlreadyExists,
-                        format!(
-                            "{} is held by pid {pid}: another witness process is using this \
-                             state. Run ONE witness process per state file (two could cosign \
-                             two forks). If that process is gone, delete the lock file.",
-                            p.display()
-                        ),
-                    ));
-                }
-                Err(e) => return Err(e),
+        match LockFile::acquire(&p) {
+            Ok(got) => Ok(Self(got.lock)),
+            Err(LockError::Held { pid }) => {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                    "{} is held by pid {}, a running process: another witness process is using \
+                     this state. Run ONE witness process per state file (two could cosign two \
+                     forks).",
+                    p.display(),
+                    if pid.is_empty() { "(none recorded)" } else { pid.as_str() }
+                ),
+                ))
             }
+            Err(e) => Err(std::io::Error::other(format!("{}: {e}", p.display()))),
         }
-        Err(std::io::Error::other("could not acquire state lock"))
     }
     fn still_ours(&self) -> bool {
-        std::fs::read_to_string(&self.0)
-            .map(|s| s.trim() == std::process::id().to_string())
-            .unwrap_or(false)
-    }
-}
-impl Drop for StateLock {
-    fn drop(&mut self) {
-        if self.still_ours() {
-            let _ = std::fs::remove_file(&self.0);
-        }
+        self.0.still_ours()
     }
 }
 
