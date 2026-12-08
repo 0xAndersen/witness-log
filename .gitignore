@@ -37,6 +37,8 @@ snapshot*.json
 # state and lock files.
 *.salts
 *.payloads
+# payment receipt openings (settlement, payer account, nonce)
+*.receipts
 *.witnesses.json
 *.witnessed.json
 *.lock

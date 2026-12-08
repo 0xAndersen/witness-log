@@ -20,6 +20,7 @@ web/pkg-go
 **/*.wlog
 **/*.salts
 **/*.payloads
+**/*.receipts
 **/*.witnesses.json
 **/*.key
 **/*.pem
