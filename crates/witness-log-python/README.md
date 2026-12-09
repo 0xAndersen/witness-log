@@ -88,7 +88,7 @@ primitives underneath are `add_checkpoint_body(old_size)` and
 |---|---|---|
 | `witness-log-mcp` | the MCP server (eleven tools) | `witness-log[mcp]` |
 | `witness-log-mcp-proxy --name git --journal git.wlog -- mcp-server-git` | wraps any stdio MCP server and records every `tools/call` as salted hashes ([MCP proxy](../../docs/wiki/MCP-Proxy.md)) | stdlib |
-| `witness-log-hook` / `witness-log-hookd` | a hook for Claude Code (and any host that pipes a JSON event) plus the Unix-socket daemon that holds the journal ([Hooks](../../docs/wiki/Hooks.md)) | stdlib |
+| `witness-log-hook` / `witness-log-hookd` | a hook for Claude Code (and any host that pipes a JSON event) plus the Unix-socket daemon that holds the journal, in your account or as a recorder in its own (`--allow-client`); the CLI's `witness-log hook` is the native client ([Hooks](../../docs/wiki/Hooks.md)) | stdlib |
 
 ## Identity from the environment
 

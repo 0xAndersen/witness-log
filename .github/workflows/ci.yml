@@ -201,6 +201,22 @@ jobs:
             grep -E "^E   " pytest.log | head -10 | while IFS= read -r line; do echo "::error::pytest (${{ matrix.python }}): ${line}"; done
             exit 1
           fi
+      - name: Native hook client against the Python daemon
+        # crates/witness-log-cli/tests/native_hook.rs: the same events through
+        # the Python witness-log-hook and `witness-log hook`, same exit codes and
+        # leaves. It skips where Python cannot import witness_log; here it must run.
+        env:
+          WITNESS_LOG_PYTHON: python
+          WITNESS_LOG_REQUIRE_PYTHON_HOOK: "1"
+        run: cargo test --release -p witness-log-cli --test native_hook
+      - name: Recorder in a separate account (as root, throwaway users)
+        # tests/test_hooks_cross_account.py creates users and a group, runs
+        # witness-log-hookd --allow-client as one and the hooks (Python and
+        # native) as another; it skips unless root.
+        working-directory: crates/witness-log-python
+        run: |
+          sudo env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 "WITNESS_LOG_CLI=$GITHUB_WORKSPACE/target/release/witness-log" \
+            "$(command -v python)" -m pytest -q -p no:cacheprovider -ra tests/test_hooks_cross_account.py
       - name: MCP server end to end (official client over stdio)
         # The MCP SDK requires Python >= 3.10; the bindings themselves
         # support 3.9, which the other steps cover.

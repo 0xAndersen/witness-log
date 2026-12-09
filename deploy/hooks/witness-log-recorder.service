@@ -1,0 +1,99 @@
+# systemd unit for a witness-log hook recorder in its own account
+# (docs/wiki/Hooks.md, "Recorder in a separate account").
+#
+# The coding agent runs as a developer account; this daemon runs as
+# witness-log-recorder, so the agent cannot read the identity seed or the
+# journal, stop the recorder, or rewrite what it recorded. The developer's
+# hooks reach it through /run/witness-log-recorder/hookd.sock (directory
+# 0750, socket 0660, group witness-log-hook) and may only record events and
+# read its status; the daemon checks every connection's uid.
+#
+#   sudo groupadd --system witness-log-hook
+#   sudo useradd --system --gid witness-log-hook --home-dir /var/lib/witness-log-recorder \
+#        --shell /usr/sbin/nologin witness-log-recorder
+#   sudo usermod -aG witness-log-hook alice          # each account an agent runs as; log in again
+#   sudo python3 -m venv /opt/witness-log && sudo /opt/witness-log/bin/pip install witness-log
+#   sudo install -d -m 0755 /etc/witness-log
+#   sudo install -m 0644 trusted.json /etc/witness-log/trusted.json   # witnesses YOU trust
+#   # edit --allow-client below (one per account) and the paths, then:
+#   sudo install -m 0644 witness-log-recorder.service /etc/systemd/system/
+#   sudo systemctl enable --now witness-log-recorder
+#   journalctl -u witness-log-recorder          # prints the identity: pin it below and in the hook
+#
+# Then the hook, in the developer's .claude/settings.json (witness-log-hook
+# install claude-code --daemon-user witness-log-recorder --socket
+# /run/witness-log-recorder/hookd.sock --strict --require-witnessed prints it):
+#
+#   witness-log hook --socket /run/witness-log-recorder/hookd.sock \
+#       --daemon-user witness-log-recorder --expect-identity <hex> --strict --require-witnessed
+
+[Unit]
+Description=witness-log hook recorder (witness-log-hookd in its own account)
+Documentation=https://github.com/0xAndersen/witness-log/blob/main/docs/wiki/Hooks.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=witness-log-recorder
+# The socket's group. The daemon's primary group, so the socket and its
+# directory get it without a chown; state files stay 0600/0700 (UMask),
+# so the group can reach the socket and nothing else.
+Group=witness-log-hook
+# Append --expect-identity <hex> once the journal exists: a deleted journal
+# is then never replaced by a new identity.
+ExecStart=/opt/witness-log/bin/witness-log-hookd \
+    --journal /var/lib/witness-log-recorder/hooks.jsonl \
+    --socket /run/witness-log-recorder/hookd.sock \
+    --allow-client alice --socket-group witness-log-hook \
+    --directory /etc/witness-log/trusted.json --submit-every 1 --min-witnesses 2 \
+    --witness-timeout 15
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1
+Restart=always
+RestartSec=2
+# SIGTERM: a last witnessing round if one is due, the journal released,
+# the socket removed. After SIGKILL the next start replaces the stale socket.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# The journal and its witnessing state live here, 0700, the recorder's own.
+StateDirectory=witness-log-recorder
+StateDirectoryMode=0700
+# The socket's directory: the daemon keeps it 0750 with group
+# witness-log-hook and refuses to start if anyone else could write it.
+RuntimeDirectory=witness-log-recorder
+RuntimeDirectoryMode=0750
+UMask=0077
+
+# Hardening, as deploy/witness/witness-log-witness.service: the state and
+# runtime directories are the only writable paths. The daemon needs the
+# network (witnesses) and Unix sockets, no capabilities and no privileged
+# system calls.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

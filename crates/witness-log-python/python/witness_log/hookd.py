@@ -1,11 +1,18 @@
 """witness-log-hookd: holds one journal open behind a Unix socket so
-short-lived hook processes (``witness-log-hook``) can append to it.
+short-lived hook processes (``witness-log-hook``, ``witness-log hook``) can
+append to it.
 
 ::
 
     witness-log-hookd --journal ~/.witness-log/claude-code.jsonl
     witness-log-hookd --journal agent.jsonl --socket /run/user/1000/wl.sock \\
         --directory trusted.json --submit-every 50
+
+    # a recorder in its own account, which the account "alice" may use
+    witness-log-hookd --journal /var/lib/witness-log-recorder/hooks.jsonl \\
+        --socket /run/witness-log-recorder/hookd.sock \\
+        --allow-client alice --socket-group witness-log-hook \\
+        --directory /etc/witness-log/trusted.json --submit-every 1
 
 A journal admits one writer, and a hook runs as a fresh process per tool
 call, so without a daemon two hooks firing at once (parallel tool calls)
@@ -19,11 +26,46 @@ it lives where only this user can reach it: ``$XDG_RUNTIME_DIR``, or
 else a ``witness-log-<uid>`` directory under the system temp directory
 that the daemon creates 0700 and refuses to use if it exists owned by
 someone else, is not a directory, or grants group or other access.
-``witness-log-hook`` checks the socket's owner, and on Linux the
-daemon's uid (``SO_PEERCRED``), before it sends anything.
+``witness-log-hook`` checks the socket's owner, and the daemon's uid
+(``SO_PEERCRED`` on Linux, ``getpeereid`` on macOS and the BSDs), before
+it sends anything.
+
+**A recorder in another account** (``--allow-client USER``, repeatable):
+the agent's account can then no longer read the identity seed or the
+journal, stop the daemon, or rewrite what it recorded. ``--socket`` is
+required; its directory must be the daemon's own and writable by no one
+else, and the daemon sets it to mode 0750 and the socket to 0660, both
+with group ``--socket-group`` (default: the daemon's primary group), the
+group the allowed users are in. Nothing is world-accessible. Every
+connection's peer uid must be the daemon's own or an allowed client's;
+any other connection is answered with an error and closed before a
+request is read. A client account gets a restricted set of ops:
+
+==============  ===========  ==============  =============================================
+op              own account  allowed client  why
+==============  ===========  ==============  =============================================
+``event``       yes          yes             what hooks send (0.7.4+)
+``append``      yes          yes             what hooks sent through 0.7.3
+``status``      yes          yes             read-only; the hook's ``--expect-identity``
+                                             check needs it
+``export``      yes          no              writes ``<journal>.dossier.json`` and hands
+                                             out the record: the operator's call
+``submit``      yes          no              witnessing rounds on demand; a client's own
+                                             intents are witnessed through ``event`` with
+                                             ``require_witnessed``
+``sync``        yes          no              nothing a client needs: every append is
+                                             fsynced before its reply
+``shutdown``    yes          no              stopping the recorder is what the agent must
+                                             not be able to do
+anything else   (unknown)    no              default deny: a new op is the owner's until
+                                             it is added to :data:`CLIENT_OPS`
+==============  ===========  ==============  =============================================
 
 Protocol (one JSON object per line, one reply per request)::
 
+    {"op": "event", "event_raw": <the text the hook read from stdin>,
+     "kind": null|"intent"|"result"|"memory", "require_witnessed": false}
+        -> {"ok": true, "index": n, "tree_size": n, "root": hex, "leaf": kind}
     {"op": "append", "leaf": "intent"|"result"|"memory", "payload": <JSON>}
         -> {"ok": true, "index": n, "tree_size": n, "root": hex}
     {"op": "status"}  -> {"ok": true, "leaf_count", "root", "identity", "journal",
@@ -33,6 +75,16 @@ Protocol (one JSON object per line, one reply per request)::
     {"op": "sync"}    -> {"ok": true}
     {"op": "shutdown"} -> {"ok": true}; the daemon exits
 
+``event`` turns the host's event into a leaf here, with
+:func:`witness_log._hook_event.event_leaf`, so every hook client (the
+Python one and the native ``witness-log hook``) records the same leaf for
+the same input; text that is not JSON is answered with the parser's
+message and not recorded. With ``"require_witnessed": true`` and an intent
+leaf, the reply waits (up to ``--witness-timeout``) for a witnessing round
+that covers the leaf and adds ``"covered"`` (at least ``--min-witnesses``
+cosigned a head that includes it), ``"cosigned_size"``, ``"verdict"`` and,
+when not covered, ``"witness_error"``. Parallel requests share rounds.
+
 Errors: ``{"ok": false, "error": "..."}``. The payload is committed as RFC
 8785 canonical JSON (``witness_log.canonical_json``) and fsynced before
 the reply, so a hook that got ``ok`` knows the leaf is on disk.
@@ -41,21 +93,34 @@ the reply, so a hook that got ``ok`` knows the leaf is on disk.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
+import signal
 import socket
 import stat
+import struct
 import sys
 import tempfile
 import threading
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 from . import _core, canonical_json, identity_seed_from_env, normalize_label
 from . import open as open_journal
 from ._fs import write_private
+from ._hook_event import LEAF_KINDS, event_leaf
 
 MAX_REQUEST_BYTES = 4_000_000
+
+#: The ops an allowed client account (``--allow-client``) may use; any
+#: other op is the recorder's own account's. See the module docstring.
+CLIENT_OPS: FrozenSet[str] = frozenset({"event", "append", "status"})
+
+#: The longest ``--witness-timeout``: a host kills a hook that runs too long,
+#: and a killed hook may not block the tool call it was meant to gate.
+MAX_WITNESS_TIMEOUT = 300.0
 
 
 def fallback_socket_dir() -> str:
@@ -106,6 +171,116 @@ def check_private_dir(path: str) -> str:
     if st.st_mode & 0o077:
         raise OSError(f"{path} has mode {oct(st.st_mode & 0o777)}; it must be 0700. Refusing it: chmod 700 it, or remove it")
     return path
+
+
+def shared_dir(path: str, gid: int) -> str:
+    """The socket directory of a recorder that serves other accounts:
+    create ``path`` (mode 0750, group ``gid``), or accept a directory (not
+    a symlink) that this user owns and that neither its group nor others
+    can write, then give it group ``gid`` and mode 0750. Raises
+    ``OSError`` otherwise: whoever can write the directory can replace the
+    socket."""
+    try:
+        os.mkdir(path, 0o750)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(f"{path} exists and is not a directory; refusing to put the recorder's socket there")
+    if st.st_uid != os.geteuid():
+        raise OSError(
+            f"{path} is owned by uid {st.st_uid}, not the recorder (uid {os.geteuid()}): the directory of a socket other "
+            "accounts use must be the recorder's own (systemd: RuntimeDirectory=)"
+        )
+    if st.st_mode & 0o022:
+        raise OSError(
+            f"{path} has mode {oct(st.st_mode & 0o777)}: its group or others can write it, and so replace the socket. "
+            "Refusing it: it must be 0750"
+        )
+    try:
+        if st.st_gid != gid:
+            os.chown(path, -1, gid)
+        if st.st_mode & 0o7777 != 0o750:
+            os.chmod(path, 0o750)
+    except OSError as e:
+        raise OSError(
+            f"cannot give {path} group {gid} and mode 0750 ({e}); the recorder must be a member of --socket-group "
+            "(systemd: SupplementaryGroups=)"
+        ) from e
+    return path
+
+
+@functools.lru_cache(maxsize=1)
+def _getpeereid() -> Optional[Callable[..., int]]:
+    """libc's ``getpeereid`` (macOS and the BSDs), or None. Linux has
+    ``SO_PEERCRED`` instead."""
+    if sys.platform.startswith(("linux", "win", "cygwin")):
+        return None
+    try:
+        import ctypes
+        import ctypes.util
+    except ImportError:
+        return None
+    for name in (None, ctypes.util.find_library("c")):
+        try:
+            fn = ctypes.CDLL(name, use_errno=True).getpeereid
+        except (OSError, AttributeError, TypeError):
+            continue
+        fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
+        fn.restype = ctypes.c_int
+        return fn  # type: ignore[no-any-return]
+    return None
+
+
+def peer_credentials_available() -> bool:
+    """Whether :func:`peer_uid` can tell who is at the other end here."""
+    return (sys.platform.startswith("linux") and hasattr(socket, "SO_PEERCRED")) or _getpeereid() is not None
+
+
+def peer_uid(s: socket.socket) -> Optional[int]:
+    """The uid of the process at the other end of a connected Unix
+    socket: ``SO_PEERCRED`` on Linux, ``getpeereid`` on macOS and the BSDs,
+    None where neither is available. Raises ``OSError`` when the call
+    fails."""
+    if sys.platform.startswith("linux") and hasattr(socket, "SO_PEERCRED"):
+        _pid, uid, _gid = struct.unpack("iII", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII")))
+        return int(uid)
+    fn = _getpeereid()
+    if fn is None:
+        return None
+    import ctypes
+
+    uid, gid = ctypes.c_uint32(), ctypes.c_uint32()
+    if fn(s.fileno(), ctypes.byref(uid), ctypes.byref(gid)) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+    return int(uid.value)
+
+
+def resolve_uid(user: Union[str, int]) -> int:
+    """The uid of a user name or a numeric uid. Raises ``ValueError`` for
+    a name with no account."""
+    if isinstance(user, int) or str(user).isdigit():
+        return int(user)
+    import pwd
+
+    try:
+        return pwd.getpwnam(str(user)).pw_uid
+    except KeyError:
+        raise ValueError(f"no such user {user!r}") from None
+
+
+def resolve_gid(group: Union[str, int]) -> int:
+    """The gid of a group name or a numeric gid. Raises ``ValueError`` for
+    an unknown name."""
+    if isinstance(group, int) or str(group).isdigit():
+        return int(group)
+    import grp
+
+    try:
+        return grp.getgrnam(str(group)).gr_gid
+    except KeyError:
+        raise ValueError(f"no such group {group!r}") from None
 
 
 #: sockaddr_un.sun_path: 108 bytes on Linux, 104 on macOS and the BSDs,
@@ -195,7 +370,11 @@ def check_expected_identity(journal: str, expected: Optional[str]) -> Optional[s
 
 class Hookd:
     """The daemon. ``serve_forever()`` blocks; ``shutdown()`` from another
-    thread (or the ``shutdown`` op) stops it."""
+    thread (or the ``shutdown`` op) stops it.
+
+    ``allow_clients`` (user names or uids) makes it a recorder other
+    accounts may use, with the restricted op set :data:`CLIENT_OPS`; it
+    needs an explicit ``socket_path`` (see the module docstring)."""
 
     def __init__(
         self,
@@ -207,20 +386,44 @@ class Hookd:
         subject_org: Optional[str] = None,
         min_witnesses: int = 2,
         expect_identity: Optional[str] = None,
+        allow_clients: Optional[Sequence[Union[str, int]]] = None,
+        socket_group: Optional[Union[str, int]] = None,
+        witness_timeout: float = 15.0,
     ) -> None:
         if not hasattr(socket, "AF_UNIX"):
             raise OSError("witness-log-hookd needs Unix domain sockets")
         self.journal = journal
-        self.socket_path = socket_path or default_socket_path()
         self.directory = directory
         self.submit_every = submit_every
         self.min_witnesses = max(1, int(min_witnesses))
         # The organisation that operates this journal: its own witnesses
         # never count as independent of it (as `verify --subject-org`).
         self.subject_org = subject_org if subject_org and normalize_label(subject_org) else None
+        if not 0 < float(witness_timeout) <= MAX_WITNESS_TIMEOUT:
+            raise ValueError(f"--witness-timeout must be more than 0 and at most {MAX_WITNESS_TIMEOUT:g} seconds")
+        self.witness_timeout = float(witness_timeout)
         # Everything that can fail is checked before the journal is opened:
         # opening resumes it, and every resume appends a key binding (a
         # daemon retried per hook call used to add one per failed start).
+        self.uid: Optional[int] = os.geteuid() if hasattr(os, "geteuid") else None
+        self.allowed_uids: Optional[FrozenSet[int]] = None
+        self.socket_gid: Optional[int] = None
+        if allow_clients:
+            if not socket_path:
+                raise ValueError(
+                    "--allow-client needs --socket: a directory of the recorder's own for the socket "
+                    "(e.g. /run/witness-log-recorder/hookd.sock)"
+                )
+            if not peer_credentials_available():
+                raise OSError(
+                    "--allow-client needs the uid of each connecting process (SO_PEERCRED or getpeereid), "
+                    "which this platform does not provide"
+                )
+            self.allowed_uids = frozenset(resolve_uid(u) for u in allow_clients)
+            self.socket_gid = resolve_gid(socket_group) if socket_group is not None else os.getegid()
+        elif socket_group is not None:
+            raise ValueError("--socket-group needs --allow-client")
+        self.socket_path = socket_path or default_socket_path()
         problem = socket_path_problem(self.socket_path)
         if problem:
             raise OSError(problem)
@@ -232,35 +435,84 @@ class Hookd:
             self.log.close()
             raise OSError(f"refusing {journal}: it is bound to identity {got}, not the expected {self.expect_identity}")
         self._lock = threading.RLock()
+        # Witnessing rounds run one at a time: each reads and writes
+        # <journal>.witnesses.json. Never held while waiting for _lock.
+        self._submit_lock = threading.Lock()
         self._since_submit = 0
         self.last_verdict: Optional[str] = None
         self._stop = threading.Event()
         self._sock: Optional[socket.socket] = None
+        # require_witnessed: the largest tree size this process got
+        # cosigned by at least min_witnesses, and the rounds run for waiters.
+        self._wcond = threading.Condition()
+        self._covered = 0
+        self._round_wanted = False
+        self._rounds_started = 0
+        self._rounds_finished = 0
+        self._round_error: Optional[str] = None
+        self._worker: Optional[threading.Thread] = None
+
+    def client_group_problems(self) -> List[str]:
+        """Allowed clients that are not in the socket's group, and so
+        cannot open the socket (the daemon starts anyway; they are told
+        why at connect, as permission denied)."""
+        if self.allowed_uids is None or self.socket_gid is None:
+            return []
+        import grp
+        import pwd
+
+        try:
+            members = set(grp.getgrgid(self.socket_gid).gr_mem)
+        except KeyError:
+            members = set()
+        out = []
+        for uid in sorted(self.allowed_uids):
+            try:
+                pw = pwd.getpwuid(uid)
+            except KeyError:
+                out.append(f"uid {uid} has no account")
+                continue
+            if pw.pw_gid != self.socket_gid and pw.pw_name not in members:
+                out.append(
+                    f"{pw.pw_name} (uid {uid}) is not in group {self.socket_gid}, so it cannot open the socket "
+                    f"(usermod -aG <group> {pw.pw_name}, then log in again)"
+                )
+        return out
 
     # -- requests ---------------------------------------------------------------
 
-    def handle(self, req: Dict[str, Any]) -> Dict[str, Any]:
+    def handle(self, req: Dict[str, Any], *, privileged: bool = True) -> Dict[str, Any]:
+        """One request. ``privileged`` is False for an allowed client
+        account, which may only use :data:`CLIENT_OPS`."""
         op = req.get("op")
+        if not privileged and not (isinstance(op, str) and op in CLIENT_OPS):
+            return {
+                "ok": False,
+                "error": f"op {op!r} is not allowed for a client account of this recorder; only its own account "
+                f"(uid {self.uid}) may use it",
+            }
+        if op == "event":
+            raw = req.get("event_raw")
+            if not isinstance(raw, str):
+                return {"ok": False, "error": "event_raw must be the text the hook read from stdin, as a string"}
+            kind = req.get("kind")
+            if kind is not None and kind not in LEAF_KINDS:
+                return {"ok": False, "error": f'kind must be "intent", "result", "memory" or null, got {kind!r}'}
+            try:
+                leaf, payload = event_leaf(raw, kind)
+            except ValueError as e:
+                # Not JSON: not recorded, and the hook prints this message
+                # (the one witness-log-hook printed itself through 0.7.3).
+                return {"ok": False, "error": str(e)}
+            out = self._append(leaf, payload, witness=req.get("require_witnessed") is True and leaf == "intent")
+            if out.get("ok"):
+                out["leaf"] = leaf
+            return out
         if op == "append":
             leaf = req.get("leaf", "intent")
-            if leaf not in ("intent", "result", "memory"):
+            if leaf not in LEAF_KINDS:
                 return {"ok": False, "error": f'leaf must be "intent", "result" or "memory", got {leaf!r}'}
-            try:
-                # Strict: a NaN would be committed as the string "nan", the
-                # same bytes as that string. witness-log-hook sends such an
-                # event as its raw text instead (hook.exact_payload).
-                payload = canonical_json(req.get("payload"), strict=True)
-            except (ValueError, TypeError) as e:
-                return {"ok": False, "error": f"payload has no exact canonical JSON form: {e}"}
-            with self._lock:
-                idx = getattr(self.log, f"append_{leaf}")(payload)
-                self.log.sync()
-                out = {"ok": True, "index": idx, "tree_size": self.log.tree_size(), "root": self.log.root_hex()}
-                self._since_submit += 1
-                due = self.directory is not None and 0 < self.submit_every <= self._since_submit
-            if due:
-                self._submit()
-            return out
+            return self._append(leaf, req.get("payload"))
         if op == "status":
             with self._lock:
                 size = self.log.tree_size()
@@ -302,6 +554,78 @@ class Hookd:
             return {"ok": True}
         return {"ok": False, "error": f"unknown op {op!r}"}
 
+    def _append(self, leaf: str, payload: Any, *, witness: bool = False) -> Dict[str, Any]:
+        try:
+            # Strict: a NaN would be committed as the string "nan", the
+            # same bytes as that string. The hook clients send such an
+            # event as its raw text instead (_hook_event.exact_payload).
+            data = canonical_json(payload, strict=True)
+        except (ValueError, TypeError) as e:
+            return {"ok": False, "error": f"payload has no exact canonical JSON form: {e}"}
+        with self._lock:
+            idx = getattr(self.log, f"append_{leaf}")(data)
+            self.log.sync()
+            out: Dict[str, Any] = {"ok": True, "index": idx, "tree_size": self.log.tree_size(), "root": self.log.root_hex()}
+            self._since_submit += 1
+            # A leaf that waits for its own round is witnessed by it.
+            due = not witness and self.directory is not None and 0 < self.submit_every <= self._since_submit
+        if due:
+            self._submit()
+        if witness:
+            out.update(self._await_witnessed(idx))
+        return out
+
+    def _await_witnessed(self, index: int) -> Dict[str, Any]:
+        """Wait, up to ``witness_timeout``, until a round that at least
+        ``min_witnesses`` cosigned covers leaf ``index``. Only a round that
+        starts after the leaf was appended can: it fails the wait if it
+        does not cover it, and parallel waiters share it."""
+        if self.directory is None:
+            return {
+                "covered": False,
+                "cosigned_size": 0,
+                "witness_error": "the daemon was started without --directory, so nothing can be witnessed",
+            }
+        need = index + 1
+        deadline = time.monotonic() + self.witness_timeout
+        with self._wcond:
+            if self._worker is None:
+                self._worker = threading.Thread(target=self._witness_worker, name="hookd-witness", daemon=True)
+                self._worker.start()
+            mine = self._rounds_started + 1
+            if self._covered < need:
+                self._round_wanted = True
+                self._wcond.notify_all()
+            while self._covered < need:
+                why = None
+                if self._rounds_finished >= mine:
+                    why = self._round_error or "the witnessing round did not cover it"
+                elif self._stop.is_set():
+                    why = "the daemon is shutting down"
+                elif time.monotonic() >= deadline:
+                    why = f"no witnessing round covered it within {self.witness_timeout:g}s (--witness-timeout)"
+                if why is not None:
+                    return {"covered": False, "cosigned_size": self._covered, "verdict": self.last_verdict, "witness_error": why}
+                self._wcond.wait(min(0.5, max(0.0, deadline - time.monotonic())))
+            return {"covered": True, "cosigned_size": self._covered, "verdict": self.last_verdict}
+
+    def _witness_worker(self) -> None:
+        """Runs a round whenever a waiter asks for one."""
+        while True:
+            with self._wcond:
+                while not self._round_wanted and not self._stop.is_set():
+                    self._wcond.wait(0.5)
+                if self._stop.is_set():
+                    return
+                self._round_wanted = False
+                self._rounds_started += 1
+            r = self._submit()
+            with self._wcond:
+                if r is None or not r.get("ok"):
+                    self._round_error = (r or {}).get("error") or self.last_verdict or "the witnessing round failed"
+                self._rounds_finished += 1
+                self._wcond.notify_all()
+
     def _witnessed(self, size: int) -> bool:
         try:
             with open(self.log.path() + ".witnesses.json", encoding="utf-8") as f:
@@ -317,22 +641,28 @@ class Hookd:
         ok whatever the witnesses answered, even when all of them refused);
         ``refused`` lists the witnesses that answered 422, which means
         this journal contradicts what they already cosigned for this
-        identity. A failed round is logged to stderr."""
+        identity. A failed round is logged to stderr. Rounds run one at a
+        time."""
         with self._lock:
             self._since_submit = 0
-        try:
-            out = self.log.submit(self.directory, min=self.min_witnesses, subject_org=self.subject_org)
-        except Exception as e:  # noqa: BLE001 -- witnessing must not take the daemon down
-            self.last_verdict = f"error: {type(e).__name__}: {e}"
-            sys.stderr.write(f"witness-log-hookd: submit failed: {e}\n")
-            return None
+        with self._submit_lock:
+            try:
+                out = self.log.submit(self.directory, min=self.min_witnesses, subject_org=self.subject_org)
+            except Exception as e:  # noqa: BLE001 -- witnessing must not take the daemon down
+                self.last_verdict = f"error: {type(e).__name__}: {e}"
+                sys.stderr.write(f"witness-log-hookd: submit failed: {e}\n")
+                return None
         out = {k: v for k, v in out.items() if k != "dossier"}
         self.last_verdict = out.get("verdict")
         refused = [o.get("witness") for o in out.get("outcomes", []) if o.get("status") == 422]
         out["ok"] = int(out.get("cosignatures") or 0) >= self.min_witnesses
         out["min_witnesses"] = self.min_witnesses
         out["refused"] = refused
-        if not out["ok"]:
+        if out["ok"]:
+            with self._wcond:
+                self._covered = max(self._covered, int(out.get("tree_size") or 0))
+                self._wcond.notify_all()
+        else:
             why = f"{out.get('cosignatures', 0)}/{out.get('contacted', 0)} witnesses cosigned size {out.get('tree_size')}; need {self.min_witnesses}"
             if refused:
                 why += (
@@ -347,7 +677,11 @@ class Hookd:
 
     def bind(self) -> None:
         parent = os.path.dirname(os.path.abspath(self.socket_path))
-        if parent == os.path.abspath(fallback_socket_dir()):
+        shared = self.allowed_uids is not None and self.socket_gid is not None
+        if shared:
+            assert self.socket_gid is not None
+            shared_dir(parent, self.socket_gid)
+        elif parent == os.path.abspath(fallback_socket_dir()):
             private_dir(parent)
         if os.path.exists(self.socket_path):
             # A live daemon answers; a stale socket file does not.
@@ -371,7 +705,16 @@ class Hookd:
         staged = os.path.join(private, "s")
         try:
             s.bind(staged)
-            os.chmod(staged, 0o600)
+            if shared:
+                # Group members may connect (a Unix socket needs write
+                # permission); who they are is checked per connection. A
+                # recorder whose primary group is the socket group (systemd
+                # Group=) needs no chown.
+                if os.stat(staged).st_gid != self.socket_gid:
+                    os.chown(staged, -1, self.socket_gid)
+                os.chmod(staged, 0o660)
+            else:
+                os.chmod(staged, 0o600)
             os.rename(staged, self.socket_path)
         except OSError:
             s.close()
@@ -401,9 +744,36 @@ class Hookd:
         finally:
             self.close()
 
+    def _peer_access(self, conn: socket.socket) -> Tuple[Optional[bool], Optional[int]]:
+        """``(privileged, uid)`` for a connection. With allowed clients:
+        True for the daemon's own uid, False for an allowed client, None
+        for anyone else and for a peer whose uid cannot be read. Without:
+        always True (the 0600 socket in a private directory is the gate,
+        as through 0.7.3)."""
+        if self.allowed_uids is None:
+            return True, None
+        try:
+            uid = peer_uid(conn)
+        except OSError:
+            return None, None
+        if uid is not None and uid == self.uid:
+            return True, uid
+        if uid is not None and uid in self.allowed_uids:
+            return False, uid
+        return None, uid
+
     def _serve_conn(self, conn: socket.socket) -> None:
         with conn:
             conn.settimeout(30.0)
+            privileged, uid = self._peer_access(conn)
+            if privileged is None:
+                # Refused before anything is read from the connection.
+                refusal = {"ok": False, "error": f"uid {uid} is not allowed to use this recorder (--allow-client)"}
+                try:
+                    conn.sendall(json.dumps(refusal).encode() + b"\n")
+                except OSError:
+                    pass
+                return
             f = conn.makefile("rb")
             try:
                 while True:
@@ -417,7 +787,7 @@ class Hookd:
                             req = json.loads(line)
                             if not isinstance(req, dict):
                                 raise ValueError("request must be a JSON object")
-                            reply = self.handle(req)
+                            reply = self.handle(req, privileged=privileged)
                         except (ValueError, OSError, RecursionError) as e:
                             reply = {"ok": False, "error": f"{type(e).__name__}: {e}"}
                     conn.sendall(json.dumps(reply).encode() + b"\n")
@@ -434,6 +804,8 @@ class Hookd:
         The order matters: a client that waits for the socket to disappear
         and then opens the journal must not find the lock still held."""
         self._stop.set()
+        with self._wcond:
+            self._wcond.notify_all()
         if self._sock is not None:
             try:
                 self._sock.close()
@@ -475,6 +847,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="refuse to start unless the journal is bound to this identity public key; never create a new journal "
         "(with a new identity) in place of a deleted one",
     )
+    ap.add_argument(
+        "--allow-client",
+        action="append",
+        metavar="USER",
+        help="a user (name or uid) whose hooks may record here, with a restricted set of ops (repeatable); the "
+        "daemon then runs as a recorder in its own account: needs --socket, socket 0660 and directory 0750 with "
+        "--socket-group",
+    )
+    ap.add_argument(
+        "--socket-group",
+        metavar="GROUP",
+        help="with --allow-client: the group (name or gid) of the socket and its directory, which the allowed users "
+        "are in (default: the daemon's primary group)",
+    )
+    ap.add_argument(
+        "--witness-timeout",
+        type=float,
+        default=15.0,
+        metavar="SECONDS",
+        help="how long an event sent with require_witnessed (witness-log-hook --require-witnessed) waits for a "
+        "witnessing round that covers it (default 15; keep it well below the host's hook timeout)",
+    )
     a = ap.parse_args(argv)
     if a.submit_every and not a.directory:
         ap.error("--submit-every needs --directory")
@@ -487,12 +881,27 @@ def main(argv: Optional[List[str]] = None) -> int:
             subject_org=a.subject_org,
             min_witnesses=a.min_witnesses,
             expect_identity=a.expect_identity,
+            allow_clients=a.allow_client,
+            socket_group=a.socket_group,
+            witness_timeout=a.witness_timeout,
         )
         d.bind()
     except (OSError, ValueError) as e:
         sys.stderr.write(f"witness-log-hookd: {e}\n")
         return 2
     sys.stderr.write(f"witness-log-hookd: {d.log.path()} on {d.socket_path} (identity {d.log.identity_pubkey_hex()})\n")
+    if d.allowed_uids is not None:
+        sys.stderr.write(
+            f"witness-log-hookd: recorder for uid(s) {', '.join(str(u) for u in sorted(d.allowed_uids))} "
+            f"(restricted ops); socket group {d.socket_gid}, mode 0660\n"
+        )
+        for problem in d.client_group_problems():
+            sys.stderr.write(f"witness-log-hookd: WARNING: {problem}\n")
+    # A service manager stops the daemon with SIGTERM: finish the way the
+    # shutdown op does (a last witnessing round when one is due, the
+    # journal released, the socket removed).
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda *_: d.shutdown())
     try:
         d.serve_forever()
     except KeyboardInterrupt:

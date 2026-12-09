@@ -509,6 +509,31 @@ defaults to `max(2, contacted/2 + 1)`. Errors are `{"error":"..."}` with
 
 ---
 
+## hook
+
+```
+witness-log hook [--socket PATH] [--autostart --journal PATH [--python-hook PATH]]
+                 [--directory D] [--submit-every N] [--min-witnesses N] [--expect-identity HEX]
+                 [--kind intent|result|memory] [--strict] [--daemon-user USER]
+                 [--require-witnessed]  < event.json
+```
+
+Unix only. The native client of `witness-log-hookd` for coding-agent hooks
+(Claude Code, Cursor, Codex): reads one JSON event on stdin and sends it
+to the daemon's `event` op, without starting Python. A drop-in for the
+Python `witness-log-hook`: same flags, same leaves (the daemon builds
+them), same checks, same exit codes. Exit 0 when recorded, and when not
+recorded without `--strict` (a warning on stderr); 2 when not recorded
+with `--strict`, for an intent witnesses did not cosign with
+`--require-witnessed` (which implies `--strict`), and for a usage error.
+With `--autostart` and no daemon it hands the event to the Python hook
+(`--python-hook`, else `witness-log-hook` next to the binary or on PATH),
+which starts one. `--daemon-user USER` accepts a recorder running in that
+account (`witness-log-hookd --allow-client`). See
+[Hooks](Hooks#native-client-witness-log-hook).
+
+---
+
 ## directory
 
 ```

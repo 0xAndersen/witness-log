@@ -23,6 +23,14 @@ from witness_log import hook, hookd
 pytestmark = pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix sockets only")
 
 
+@pytest.fixture(autouse=True)
+def _python_install_snippets(monkeypatch):
+    """`install` prints the native `witness-log hook` when a witness-log
+    binary is on PATH; the snippets here are the Python hook's unless a test
+    asks for the native one, whatever the PATH of whoever runs them."""
+    monkeypatch.setattr(hook, "native_executable", lambda: None)
+
+
 @pytest.fixture
 def daemon(tmp_path):
     sock = str(tmp_path / "s.sock")
@@ -582,3 +590,337 @@ def test_install_never_pastes_an_untrusted_identity_into_the_command(tmp_path, m
     with pytest.raises((SystemExit, ValueError)):
         hook.main(["install", "claude-code", "--journal", str(journal), "--expect-identity", "$(id)"], stdout=io.StringIO())
     assert not marker.exists()
+
+
+# --- 0.7.4: the event op, older daemons, a recorder in another account, -------
+# --- --require-witnessed -------------------------------------------------------
+
+PRE = {"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}
+POST = {**PRE, "hook_event_name": "PostToolUse", "tool_response": {"stdout": "a\n"}}
+
+
+def _serve(d):
+    d.bind()
+    t = threading.Thread(target=d.serve_forever, daemon=True)
+    t.start()
+    return t
+
+
+def test_the_daemon_builds_the_leaf_from_the_raw_event(daemon):
+    """The event op carries the text the hook read; the daemon builds the
+    leaf, so the Python and the native client share one implementation."""
+    cases = [
+        (json.dumps(PRE), None, "intent"),
+        (json.dumps(POST), None, "result"),
+        (json.dumps({"hook_event_name": "Stop", "session_id": "s", "transcript_path": "/t"}), None, "memory"),
+        ('{"tool": "t", "args": {"x": NaN}}', None, "intent"),
+        ('{"tool": "t", "args": ' + "[" * 450 + "]" * 450 + "}", None, "intent"),
+        ("[" * 100_000 + "]" * 100_000, None, "memory"),
+        ("", None, "memory"),
+        ('{"tool": "t"}', "result", "result"),
+    ]
+    for i, (raw, kind, want) in enumerate(cases):
+        r = hook.request(daemon.socket_path, {"op": "event", "event_raw": raw, "kind": kind})
+        leaf, payload = hook.event_leaf(raw, kind)
+        assert r["ok"] and r["index"] == i and r["leaf"] == leaf == want, (raw[:40], r)
+        assert _committed(daemon, i, payload)
+    bad = hook.request(daemon.socket_path, {"op": "event", "event_raw": "not json"})
+    assert bad["ok"] is False and "Expecting value" in bad["error"]
+    assert hook.request(daemon.socket_path, {"op": "event", "event_raw": {"tool": "x"}})["ok"] is False
+    assert hook.request(daemon.socket_path, {"op": "event", "event_raw": "{}", "kind": "bogus"})["ok"] is False
+    assert daemon.log.tree_size() == len(cases)
+
+
+class _Hookd073(hookd.Hookd):
+    """A daemon from before the event op (0.7.3)."""
+
+    def handle(self, req, *, privileged=True):
+        if req.get("op") == "event":
+            return {"ok": False, "error": "unknown op 'event'"}
+        return super().handle(req, privileged=privileged)
+
+
+def test_a_newer_hook_records_through_an_older_daemon(tmp_path, capsys):
+    d = _Hookd073(str(tmp_path / "j.jsonl"), str(tmp_path / "s.sock"))
+    t = _serve(d)
+    try:
+        assert hook.main(["--socket", d.socket_path, "--strict"], stdin=io.StringIO(json.dumps(PRE))) == 0
+        assert d.log.tree_size() == 1 and _committed(d, 0, hook.normalize(PRE)[1])
+        assert hook.main(["--socket", d.socket_path, "--strict"], stdin=io.StringIO("not json")) == 2
+        assert "Expecting value" in capsys.readouterr().err
+        # It cannot witness before replying.
+        assert hook.main(["--socket", d.socket_path, "--require-witnessed"], stdin=io.StringIO(json.dumps(PRE))) == 2
+        assert "older than this hook" in capsys.readouterr().err
+        assert d.log.tree_size() == 1
+    finally:
+        d.shutdown()
+        t.join(5)
+
+
+@pytest.mark.parametrize("op", ["export", "submit", "sync", "shutdown", "forget", None, ["event"]])
+def test_a_client_account_is_refused_everything_but_recording(daemon, op):
+    r = daemon.handle({"op": op}, privileged=False)
+    assert r["ok"] is False and "not allowed for a client account" in r["error"], r
+    assert not daemon._stop.is_set()
+
+
+def test_a_client_account_may_record_and_read_status(daemon):
+    assert daemon.handle({"op": "status"}, privileged=False)["ok"]
+    assert daemon.handle({"op": "append", "leaf": "memory", "payload": {"a": 1}}, privileged=False)["ok"]
+    assert daemon.handle({"op": "event", "event_raw": json.dumps(PRE)}, privileged=False)["leaf"] == "intent"
+    assert daemon.log.tree_size() == 2
+
+
+def test_a_recorder_for_other_accounts_checks_every_peer(tmp_path, monkeypatch):
+    """Without root: the daemon's own uid is privileged, an allowed uid is
+    a client, anyone else is refused before a request is read. (The
+    cross-account test does the same with real users, as root.)"""
+    run = tmp_path / "run"
+    run.mkdir(mode=0o700)
+    me, client = os.getuid(), os.getuid() + 4242
+    d = hookd.Hookd(str(tmp_path / "j.jsonl"), str(run / "s.sock"), allow_clients=[str(client)], socket_group=os.getgid())
+    t = _serve(d)
+    try:
+        st = os.lstat(run)
+        assert oct(st.st_mode & 0o7777) == "0o750" and st.st_gid == os.getgid()
+        assert oct(os.lstat(d.socket_path).st_mode & 0o777) == "0o660"
+        assert hook.main(["--socket", d.socket_path, "--strict"], stdin=io.StringIO(json.dumps(PRE))) == 0
+        assert hook.request(d.socket_path, {"op": "sync"})["ok"]  # the owner may
+        monkeypatch.setattr(hookd, "peer_uid", lambda s: client)
+        r = hook.request(d.socket_path, {"op": "shutdown"})
+        assert r["ok"] is False and "not allowed for a client account" in r["error"]
+        assert hook.request(d.socket_path, {"op": "status"})["leaf_count"] == 1
+        assert hook.main(["--socket", d.socket_path, "--strict"], stdin=io.StringIO(json.dumps(POST))) == 0
+        monkeypatch.setattr(hookd, "peer_uid", lambda s: me + 4243)
+        r = hook.request(d.socket_path, {"op": "status"})
+        assert r["ok"] is False and f"uid {me + 4243} is not allowed to use this recorder" in r["error"]
+
+        def broken(s):
+            raise OSError(22, "Invalid argument")
+
+        monkeypatch.setattr(hookd, "peer_uid", broken)
+        assert hook.request(d.socket_path, {"op": "status"})["ok"] is False
+        monkeypatch.setattr(hookd, "peer_uid", hook.peer_uid)
+        assert hook.request(d.socket_path, {"op": "status"})["leaf_count"] == 2
+    finally:
+        d.shutdown()
+        t.join(5)
+
+
+def test_a_recorder_for_other_accounts_refuses_a_directory_others_could_write(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, 0o770)
+    kw = {"allow_clients": [str(os.getuid() + 1)], "socket_group": os.getgid()}
+    d = hookd.Hookd(str(tmp_path / "j.jsonl"), str(shared / "s.sock"), **kw)
+    try:
+        with pytest.raises(OSError, match="can write it"):
+            d.bind()
+        os.chmod(shared, 0o700)
+        real = os.geteuid()
+        monkeypatch.setattr(os, "geteuid", lambda: real + 1)  # the directory is now someone else's
+        with pytest.raises(OSError, match="not the recorder"):
+            d.bind()
+    finally:
+        monkeypatch.undo()
+        d.close()
+    assert not (shared / "s.sock").exists()
+    with pytest.raises(ValueError, match="needs --socket"):
+        hookd.Hookd(str(tmp_path / "k.jsonl"), allow_clients=["0"])
+    with pytest.raises(ValueError, match="needs --allow-client"):
+        hookd.Hookd(str(tmp_path / "k.jsonl"), str(tmp_path / "k.sock"), socket_group="0")
+    with pytest.raises(ValueError, match="no such user"):
+        hookd.Hookd(str(tmp_path / "k.jsonl"), str(tmp_path / "k.sock"), allow_clients=["no-such-user-wl"])
+    assert not (tmp_path / "k.jsonl").exists()  # nothing was opened
+
+
+def test_daemon_user_accepts_that_accounts_daemon_and_no_other(daemon, capsys):
+    ev = io.StringIO(json.dumps(PRE))
+    assert hook.main(["--socket", daemon.socket_path, "--daemon-user", str(os.getuid()), "--strict"], stdin=ev) == 0
+    assert daemon.log.tree_size() == 1
+    ev = io.StringIO(json.dumps(PRE))
+    assert hook.main(["--socket", daemon.socket_path, "--daemon-user", str(os.getuid() + 1), "--strict"], stdin=ev) == 2
+    assert "not the recorder's uid" in capsys.readouterr().err
+    assert daemon.log.tree_size() == 1
+
+
+@pytest.mark.parametrize(
+    "argv, needle",
+    [
+        (["--daemon-user", "0", "--socket", "/s", "--autostart", "--journal", "j"], "--autostart cannot"),
+        (["--daemon-user", "0"], "needs --socket"),
+        (["--daemon-user", "no-such-user-wl", "--socket", "/s"], "no such user"),
+        (["--require-witnessed", "--autostart", "--journal", "j"], "--directory"),
+    ],
+)
+def test_daemon_user_and_require_witnessed_usage(argv, needle, capsys):
+    with pytest.raises(SystemExit) as e:
+        hook.main(argv, stdin=io.StringIO("{}"))
+    assert e.value.code == 2 and needle in capsys.readouterr().err
+
+
+def test_require_witnessed_blocks_an_intent_nothing_witnessed(daemon, tmp_path, capsys):
+    argv = ["--socket", daemon.socket_path, "--require-witnessed"]
+    assert hook.main(argv, stdin=io.StringIO(json.dumps(PRE))) == 2
+    err = capsys.readouterr().err
+    assert "BLOCKED: intent 0 is recorded" in err and "without --directory" in err, err
+    # A result is not gated (the tool already ran); the next intent's round covers it.
+    assert hook.main(argv, stdin=io.StringIO(json.dumps(POST))) == 0
+    # It implies --strict.
+    assert hook.main(["--socket", str(tmp_path / "none.sock"), "--require-witnessed"], stdin=io.StringIO("{}")) == 2
+
+
+def _witnesses_on_local_ports(cli, root, n):
+    """CLI witnesses on loopback ports from 26000 (the range these tests use)."""
+    import urllib.request
+
+    out = []
+    port = 26000 + (os.getpid() % 400)
+    for i in range(n):
+        while True:
+            with socket.socket() as s:
+                try:
+                    s.bind(("127.0.0.1", port))
+                    break
+                except OSError:
+                    port += 1
+        url, d = f"http://127.0.0.1:{port}", root / f"w{i}"
+        init = [cli, "witness", "init", str(d), "--name", f"w{i}.hook.test/w", "--org", f"Hook Org {i}", "--url", url, "--json"]
+        entry = json.loads(subprocess.run(init, capture_output=True, text=True, check=True).stdout)["entry"]
+        proc = subprocess.Popen(
+            [cli, "witness", "serve", str(d), "--listen", f"127.0.0.1:{port}", "--open-enrollment"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        out.append((proc, entry))
+        for _ in range(200):
+            try:
+                urllib.request.urlopen(url + "/health", timeout=1).read()
+                break
+            except OSError:
+                time.sleep(0.05)
+        port += 1
+    return out
+
+
+def test_require_witnessed_lets_an_intent_through_once_witnesses_cosigned(tmp_path, capsys):
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    from cli_witnesses import find_cli
+
+    cli = find_cli()
+    if cli is None:
+        pytest.skip("needs the witness-log CLI (cargo build --release -p witness-log-cli)")
+    ws = _witnesses_on_local_ports(cli, tmp_path, 3)
+    directory = tmp_path / "trusted.json"
+    directory.write_text(json.dumps({"witnesses": [e for _, e in ws]}))
+    d = hookd.Hookd(str(tmp_path / "j.jsonl"), str(tmp_path / "s.sock"), directory=str(directory), witness_timeout=30)
+    t = _serve(d)
+    try:
+        argv = ["--socket", d.socket_path, "--require-witnessed"]
+        assert hook.main(argv, stdin=io.StringIO(json.dumps(PRE))) == 0, capsys.readouterr().err
+        st = hook.request(d.socket_path, {"op": "status"})
+        assert st["witnessed"] is True and st["last_verdict"] == "witnessed", st
+        assert hook.main(argv, stdin=io.StringIO(json.dumps(POST))) == 0
+        # Parallel intents share rounds, and every one is covered.
+        codes = []
+
+        def one(i):
+            codes.append(hook.main(argv, stdin=io.StringIO(json.dumps({**PRE, "tool_use_id": f"t{i}"}))))
+
+        ts = [threading.Thread(target=one, args=(i,)) for i in range(6)]
+        for th in ts:
+            th.start()
+        for th in ts:
+            th.join(60)
+        assert codes == [0] * 6, capsys.readouterr().err
+        assert d._rounds_started <= 1 + 6
+        r = hook.request(d.socket_path, {"op": "event", "event_raw": json.dumps(PRE), "require_witnessed": True})
+        assert r["covered"] is True and r["cosigned_size"] >= r["index"] + 1
+    finally:
+        d.shutdown()
+        t.join(30)
+        for proc, _ in ws:
+            proc.terminate()
+            proc.wait(10)
+
+
+def test_require_witnessed_blocks_when_witnesses_refuse_or_are_too_slow(tmp_path, capsys):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Refuse(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.server.slow:
+                time.sleep(3)
+            self.send_response(422)
+            self.end_headers()
+            self.wfile.write(b"inconsistent with what I cosigned")
+
+        def log_message(self, *a):
+            pass
+
+    for slow, timeout, needle in ((False, 30, "422"), (True, 1, "within 1s")):
+        servers = [ThreadingHTTPServer(("127.0.0.1", 0), Refuse) for _ in range(2)]
+        for s in servers:
+            s.slow = slow
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        entries = [
+            json.loads(wl.witness_entry_independent(f"w{i}.test/w", f"Org {i}", f"http://127.0.0.1:{s.server_address[1]}", f"{i + 1:02x}" * 32))
+            for i, s in enumerate(servers)
+        ]
+        directory = tmp_path / f"dir-{slow}.json"
+        directory.write_text(json.dumps({"witnesses": entries}))
+        d = hookd.Hookd(str(tmp_path / f"j-{slow}.jsonl"), str(tmp_path / f"s{int(slow)}.sock"), directory=str(directory), witness_timeout=timeout)
+        t = _serve(d)
+        try:
+            assert hook.main(["--socket", d.socket_path, "--require-witnessed"], stdin=io.StringIO(json.dumps(PRE))) == 2
+            err = capsys.readouterr().err
+            assert "BLOCKED: intent 0 is recorded" in err and needle in err, err
+            assert d.log.tree_size() == 1  # recorded, not witnessed
+        finally:
+            d.shutdown()
+            t.join(30)
+            for s in servers:
+                s.shutdown()
+
+
+def test_install_prints_the_native_command_when_the_cli_is_on_path(monkeypatch):
+    monkeypatch.setattr(hook, "native_executable", lambda: "/opt/wl/bin/witness-log")
+    out = io.StringIO()
+    assert hook.main(["install", "claude-code", "--journal", "/j.jsonl", "--socket", "/s.sock", "--strict"], stdout=out) == 0
+    body = "\n".join(line for line in out.getvalue().splitlines() if not line.startswith("#"))
+    argv = shlex.split(json.loads(body)["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+    assert argv[:7] == ["/opt/wl/bin/witness-log", "hook", "--autostart", "--journal", "/j.jsonl", "--socket", "/s.sock"]
+    assert "--strict" in argv
+    py, found = hook.hook_executable()
+    if found:  # a cold start is handed to the Python hook
+        assert argv[argv.index("--python-hook") + 1] == py
+    # --python prints the Python hook regardless.
+    out = io.StringIO()
+    hook.main(["install", "codex", "--journal", "/j.jsonl", "--python"], stdout=out)
+    assert "/opt/wl/bin/witness-log" not in out.getvalue() and "witness-log-hook --autostart" in out.getvalue()
+    # A recorder in another account: no autostart, no journal.
+    out = io.StringIO()
+    argv = ["install", "claude-code", "--daemon-user", "witness-log-recorder", "--socket", "/run/wlr/hookd.sock", "--strict", "--require-witnessed"]
+    assert hook.main(argv, stdout=out) == 0
+    body = "\n".join(line for line in out.getvalue().splitlines() if not line.startswith("#"))
+    argv = shlex.split(json.loads(body)["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+    assert argv == [
+        "/opt/wl/bin/witness-log", "hook", "--socket", "/run/wlr/hookd.sock", "--daemon-user", "witness-log-recorder",
+        "--require-witnessed", "--strict",
+    ]
+    with pytest.raises(SystemExit):
+        hook.main(["install", "claude-code", "--daemon-user", "x"], stdout=io.StringIO())
+
+
+def test_native_executable_is_found_only_when_it_has_the_hook_command(tmp_path, monkeypatch):
+    monkeypatch.undo()  # the real lookup, not the autouse stand-in
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    exe = bindir / "witness-log"
+    monkeypatch.setenv("PATH", str(bindir))
+    exe.write_text("#!/bin/sh\necho 'unknown command: hook' >&2\nexit 2\n")
+    exe.chmod(0o755)
+    assert hook.native_executable() is None  # an older CLI
+    exe.write_text("#!/bin/sh\necho 'usage: witness-log hook [--socket PATH]'\n")
+    assert hook.native_executable() == str(exe)
