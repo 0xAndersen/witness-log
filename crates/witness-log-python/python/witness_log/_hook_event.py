@@ -11,6 +11,7 @@ See :mod:`witness_log.hook` for the event shapes.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, Optional, Tuple
 
 from . import canonical_json
@@ -87,18 +88,107 @@ def exact_payload(payload: Dict[str, Any], raw: str) -> Dict[str, Any]:
     return payload
 
 
-def event_leaf(raw: str, kind: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
-    """``(leaf_kind, payload)`` for the text a hook read from stdin: empty
-    text is ``{}``; text nested too deeply for ``json`` to parse is
-    recorded as :func:`raw_payload`. Raises ``ValueError`` (the parser's
-    own message) for text that is not JSON: such an event is not recorded,
-    and the hook says so."""
+def classify_event(raw: str, kind: Optional[str] = None) -> Tuple[str, Dict[str, Any], bool]:
+    """``(leaf_kind, payload, certain)`` for the text a hook read from
+    stdin. Empty text is ``{}``. Raises ``ValueError`` (the parser's own
+    message) for text that is not JSON: such an event is not recorded, and
+    the hook says so.
+
+    Text nested too deeply for ``json`` to parse is recorded as
+    :func:`raw_payload`, and its content never lowers its kind: the kind
+    is ``kind`` (the hook's ``--kind``, from its configuration) when given,
+    else the one its top-level members give (read by :func:`top_level`,
+    one pass that needs no recursion: ``hook_event_name``, or the generic
+    ``tool``/``result`` fields), else ``"intent"``. (Recorded as a memory
+    leaf, a ``PreToolUse`` whose ``tool_input`` nests 20,000 levels deep
+    would pass ``--require-witnessed`` unwitnessed: the agent writes the
+    tool input.) ``certain`` is False then (unless ``kind`` was given):
+    ``require_witnessed`` witnesses every leaf that is not *certainly* a
+    result or memory."""
     try:
         event = json.loads(raw) if raw.strip() else {}
     except RecursionError:
-        return kind or "memory", raw_payload(raw, "nested too deeply to parse")
+        recovered = _kind_from_top_level(top_level(raw))
+        return kind or recovered or "intent", raw_payload(raw, "nested too deeply to parse"), kind is not None
     leaf, payload = normalize(event, kind)
-    return leaf, exact_payload(payload, raw)
+    return leaf, exact_payload(payload, raw), True
+
+
+def event_leaf(raw: str, kind: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
+    """``(leaf_kind, payload)`` for the text a hook read from stdin; see
+    :func:`classify_event`."""
+    leaf, payload, _certain = classify_event(raw, kind)
+    return leaf, payload
+
+
+#: A top-level member whose value is not a string.
+PRESENT = object()
+
+_SPECIAL = re.compile(r'"|[{\[]+|[}\]]+|[:,]')
+_STRING_REST = re.compile(r'(?:[^"\\]|\\.)*"', re.S)
+_OBJECT_START = re.compile(r"[ \t\n\r]*\{")
+
+
+def top_level(raw: str) -> Optional[Dict[str, Any]]:
+    """The members of the top-level JSON object in ``raw``, without
+    recursion: string values decoded, any other value as :data:`PRESENT`;
+    a repeated key keeps its last value, as ``json.loads`` does. One pass
+    that tracks nesting and skips over strings, so any depth is fine. None
+    when ``raw`` is not an object or the pass cannot finish (an
+    unterminated string, unbalanced brackets, a malformed key)."""
+    m = _OBJECT_START.match(raw)
+    if not m:
+        return None
+    out: Dict[str, Any] = {}
+    i, depth, key, state = m.end(), 1, "", "key"  # state at depth 1: key, colon, value, next
+    try:
+        while True:
+            m = _SPECIAL.search(raw, i)
+            if m is None:
+                return None
+            c, i = m.group(), m.end()
+            if c == '"':
+                t = _STRING_REST.match(raw, i)
+                if t is None:
+                    return None
+                token, i = raw[m.start() : t.end()], t.end()
+                if depth == 1 and state == "key":
+                    key, state = json.loads(token), "colon"
+                elif depth == 1 and state == "value":
+                    out[key], state = json.loads(token), "next"
+            elif c[0] in "{[":  # a run of openers
+                if depth == 1 and state == "value":
+                    state = "next"
+                depth += len(c)
+            elif c[0] in "}]":  # a run of closers
+                depth -= len(c)
+                if depth <= 0:
+                    return out
+            elif depth == 1 and c == ":":
+                if state != "colon":
+                    return None
+                out[key], state = PRESENT, "value"
+            elif depth == 1 and c == ",":
+                state = "key"
+    except ValueError:
+        return None
+
+
+def _kind_from_top_level(top: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The kind :func:`normalize` gives an event with these top-level
+    members (the host's framing, which the agent's tool input, nested
+    inside it, does not set), or None when they do not say."""
+    if top is None:
+        return None
+    name = top.get("hook_event_name")
+    if isinstance(name, str):
+        return {"PreToolUse": "intent", "PostToolUse": "result"}.get(name, "memory")
+    if "tool" in top or "tool_name" in top:
+        kind = top.get("kind")
+        if isinstance(kind, str) and kind in LEAF_KINDS:
+            return kind
+        return "result" if any(k in top for k in ("result", "tool_response", "output")) else "intent"
+    return None
 
 
 def _depth(value: Any) -> int:

@@ -45,7 +45,8 @@ instead:
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/local/bin/witness-log hook --autostart --journal /home/you/.witness-log/claude-code.jsonl --python-hook /home/you/venv/bin/witness-log-hook"
+            "command": "/usr/local/bin/witness-log hook --autostart --journal /home/you/.witness-log/claude-code.jsonl --python-hook /home/you/venv/bin/witness-log-hook",
+            "timeout": 60
           }
         ]
       }
@@ -67,7 +68,12 @@ witness-log-hook install claude-code --journal ~/.witness-log/claude-code.jsonl 
 
 `--autostart` starts the daemon on the first call if none is listening.
 From then on every tool call is an intent leaf (`PreToolUse`) and a result
-leaf (`PostToolUse`), fsynced before the hook returns.
+leaf (`PostToolUse`), fsynced before the hook returns. Each entry sets the
+host's `"timeout"` to 60 s, above the hook's own deadline (`--timeout`,
+default 30 s), so the hook decides (exit 2 under `--strict`) rather than
+the host killing it. `install` warns about a command this account can
+change (a `witness-log` in `~/.cargo/bin`, a virtual environment in your
+home): an agent running as you could replace it.
 
 > **What this protects against, and what it does not.** In this setup the
 > hook, the daemon and the agent run as the same OS user, so the agent can
@@ -80,11 +86,16 @@ leaf (`PostToolUse`), fsynced before the hook returns.
 > trace: up to N−1 tool events with `--submit-every N`, everything without
 > `--directory`. `--strict` blocks a tool call only when its intent cannot
 > be *journaled*; [`--require-witnessed`](#witnessed-before-the-tool-runs---require-witnessed)
-> also blocks it until witnesses have *cosigned* it. `--expect-identity`
-> stops a deleted journal from being replaced by a fresh identity that
-> open-enrollment witnesses would cosign; the deletion itself is visible
-> only to whoever holds the cosigned head. To take the recorder out of the
-> agent's reach, run it in [a separate account](#recorder-in-a-separate-account).
+> also blocks it until witnesses have *cosigned* it. Both hold against
+> failures and against an agent that leaves its hooks alone, **not against
+> one that kills them**: the hook runs in the agent's account, and a
+> killed hook does not block the tool. `--expect-identity` stops a deleted
+> journal from being replaced by a fresh identity that open-enrollment
+> witnesses would cosign; the deletion itself is visible only to whoever
+> holds the cosigned head. To take the recorder out of the agent's reach,
+> run it in [a separate account](#recorder-in-a-separate-account); to make
+> the gate hold against an agent with a shell, see
+> [Against an agent with a shell](#against-an-agent-with-a-shell).
 
 An agent built on the Claude Agent SDK gets the same payloads in process,
 with no hook command and no daemon:
@@ -162,14 +173,14 @@ Python hook pays an interpreter start each time; `witness-log hook`, in
 the Rust CLI, does not. Measured on a 2-CPU Linux machine with
 `benches/hook_latency.py` (200 Claude Code events per client, alternating
 `PreToolUse` and `PostToolUse`, one running daemon, wall clock per event
-including process start; the range of two runs):
+including process start; the range of three runs):
 
 | client | median | p95 |
 |---|---|---|
 | `witness-log-hook` (Python) | 104–119 ms | 132–164 ms |
 | `witness-log hook` (native) | 2.2–2.8 ms | 2.5–3.8 ms |
 | Python, `--require-witnessed`, `PreToolUse` (3 local witnesses) | 127–143 ms | 160–207 ms |
-| native, `--require-witnessed`, `PreToolUse` (3 local witnesses) | 23–27 ms | 48–61 ms |
+| native, `--require-witnessed`, `PreToolUse` (3 local witnesses) | 23–27 ms | 48–63 ms |
 
 (`PostToolUse` with `--require-witnessed` costs what it costs without it.)
 
@@ -182,9 +193,9 @@ the socket file's owner, the listening process's uid: `SO_PEERCRED` on
 Linux, `getpeereid` on macOS and the BSDs), the same exit codes, and the
 same `witness-log-hook: WARNING: this event was not recorded in the audit
 trail: <why>` line. Everything it prints is escaped for the terminal,
-replies are read up to 1 MiB, and connecting and reading time out (10 s;
-up to 310 s for a `--require-witnessed` reply, which the daemon bounds
-with its own `--witness-timeout`). Not accepted: argparse's abbreviations
+replies are read up to 1 MiB, and the whole run has one deadline
+(`--timeout`, default 30 s; connecting and sending at most 10 s of it),
+as the Python hook's. Not accepted: argparse's abbreviations
 (`--sock`), and stdin that is not UTF-8 (not recorded, as with the Python
 hook under a UTF-8 locale).
 
@@ -202,18 +213,79 @@ op is handed the event the same way. On Windows `witness-log hook` exits
 
 `--submit-every 1` witnesses every event, but the hook returns once the
 event is journaled. With `--require-witnessed` (hook; implies `--strict`)
-a `PreToolUse` event waits until witnesses cosign a checkpoint that covers
-its intent leaf: the daemon appends it, runs a witnessing round (parallel
-events share one), and answers when at least `--min-witnesses` cosigned a
-head that includes the leaf. If they do not (a witness refuses with 422,
-too few answer, or `witness-log-hookd --witness-timeout`, default 15 s,
-passes) the hook prints `witness-log-hook: BLOCKED: intent <n> is
-recorded, but witnesses have not cosigned it, so the tool must not run:
-<why>` and exits 2, so the tool does not run. Results and other events are
-not held: the next intent's round covers them. The daemon needs
-`--directory`; one without it blocks every intent. Keep
-`--witness-timeout` well below the host's hook timeout: a hook the host
-kills for running too long may not block the tool.
+a `PreToolUse` event waits until witnesses cover its intent leaf: the
+daemon appends it, runs a witnessing round (parallel events share one),
+and answers `covered` when at least `--min-witnesses` cosigned a head that
+includes the leaf **and** that checkpoint verifies WITNESSED against the
+daemon's `--directory` (two independent operators; `--subject-org`'s own
+witnesses do not count). A count of cosignatures alone is not enough: one
+witness with `--min-witnesses 1` is a successful round, but not covered.
+Otherwise (a witness refuses with 422, too few answer, the verdict falls
+short, or the time runs out) the hook prints `witness-log-hook: BLOCKED:
+intent <n> is recorded, but witnesses have not cosigned it, so the tool
+must not run: <why>` and exits 2.
+
+The gate fails closed. The daemon also holds every event it cannot
+*certainly* classify as a result or memory event: an event `json` cannot
+parse (a tool input nested 20,000 levels deep, which the agent writes)
+gets its kind from the event's top-level members, read without recursion,
+never lower than the host framed it, and is witnessed whatever that kind.
+The hook lets a tool run only when the reply says `covered: true` or,
+explicitly, `needs_witness: false`; anything else blocks. Results the
+daemon parsed are not held: the next intent's round covers them. The
+daemon needs `--directory`; one without it blocks every intent.
+
+Time: the daemon's wait starts when the request arrives and ends at
+`witness-log-hookd --witness-timeout` (default 15 s) or at the deadline
+the hook sends, whichever comes first; the hook's whole run is bounded by
+`--timeout` (default 30 s), below the `"timeout": 60` that `install`
+gives Claude Code. A hook the host kills (for its timeout, or a signal)
+does not block the tool, so the hook must finish first.
+
+This gate holds against failures (witnesses down or refusing, a recorder
+gone) and against an agent that does not interfere with its hooks. **It
+does not hold against an agent with a shell in the hook's account and
+PID namespace**: an independent test killed 20 of 20 such hooks with a
+background `pkill -KILL -f 'witness-log hook'` loop (exit 137, which the
+host treats as a non-blocking error) and 5 events were never recorded.
+Make it hold with the next section.
+
+## Against an agent with a shell
+
+The hook process runs in the host's account, and the host reads its hook
+configuration from files. An agent that can run shell commands as that
+account can kill the hook, edit the configuration, or replace a hook
+binary it can write. For `--strict` and `--require-witnessed` to bind
+such an agent, all of these must hold:
+
+1. **The recorder runs in its own account** ([next
+   section](#recorder-in-a-separate-account)), so the journal, the seed
+   and the daemon are out of the agent's reach.
+2. **The hook binaries are root-owned**: `/usr/local/bin/witness-log` and
+   a root-owned Python environment (`/opt/witness-log`), in directories
+   only root can write. Not `~/.cargo/bin` or a virtual environment in
+   your home: `install` warns when a command it prints is one this account
+   can change.
+3. **The hook configuration is where the agent cannot write it**: your
+   host's managed (administrator) settings, a root-owned file, rather than
+   a project's or the user's own settings, which the agent can edit. Check
+   your host's documentation for where managed settings live and whether
+   they can keep user or project settings from removing the hooks.
+4. **The agent's tools cannot signal the hook process**: run them in a
+   sandbox or container with its own PID namespace, or as another account
+   than the host and its hooks. A shell that shares the hook's account and
+   PID namespace can kill it. Check that your sandbox gives tools their
+   own PID namespace; not every one does.
+5. **The hook is strict**: `--strict --require-witnessed`, `--daemon-user`
+   and `--expect-identity` pinned, `--timeout` below the host's hook
+   timeout (`install` does this).
+6. **Test it from the agent's side**: as the agent would, run `pkill -f
+   'witness-log hook'`, `kill` the recorder, and try to write the settings
+   file and the binaries; each must fail.
+
+What remains: an agent can still describe its actions falsely in what the
+host sends (the content is the host's), and whoever can become root or the
+recorder account is out of scope.
 
 ## Recorder in a separate account
 
@@ -224,15 +296,35 @@ stop the recorder, or rewrite what it recorded. The daemon takes
 else out:
 
 - `--socket` is required; its directory must be the recorder's own and
-  writable by no one else (it refuses to start otherwise). The daemon
-  makes the directory `0750` and the socket `0660`, both with group
+  writable by no one else, and every directory above it must be owned by
+  root or the recorder and not writable by its group or others (sticky
+  directories such as `/tmp` excepted): the daemon refuses to start
+  otherwise, and a hook with `--daemon-user` refuses to connect. The
+  daemon makes the directory `0750` and the socket `0660`, both with group
   `--socket-group` (default: its primary group), the group the allowed
   users are in. Nothing is world-accessible.
 - Every connection's peer uid (`SO_PEERCRED` on Linux, `getpeereid` on
   macOS and the BSDs) must be the daemon's own or an allowed client's;
   anyone else, including another member of the group, is answered with an
   error and disconnected before a request is read. A platform without
-  peer credentials cannot run `--allow-client`.
+  peer credentials cannot run `--allow-client`, and a hook with
+  `--daemon-user` refuses a daemon whose uid it cannot read.
+- Each event records which account sent it: its payload gets
+  `"recorded_from": {"uid": 1001, "user": "alice"}` (the uid the kernel
+  reports; `user` when the uid has a name), so with several
+  `--allow-client` accounts every leaf says whose agent it came from. The
+  daemon sets it; a client's own `recorded_from` is refused. It is part of
+  the committed payload (disclosed with it), not a new leaf field, so the
+  leaf format and every verifier are unchanged. One recorder (and one
+  journal, one identity) **per account** is still the stronger setup: no
+  account's events share a history, or a connection limit, with
+  another's.
+- Connections are limited: `--max-connections` (default 256) in all and
+  `--max-connections-per-user` (default 32) per account; extras get a
+  short error and are closed at once, each request must arrive within
+  10 s, and an `accept()` failure (out of descriptors, say) is logged and
+  retried, never the end of the daemon (only `shutdown` or SIGTERM is). An
+  account that opens connections without end locks out only itself.
 - A client account gets only what recording needs:
 
 | op | recorder's own account | allowed client | why |
@@ -276,9 +368,10 @@ witness-log-hook --socket /run/witness-log-recorder/hookd.sock --journal
 with group `witness-log-hook`, hardened as the witness unit is
 (`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, no
 capabilities, a system-call filter without `@privileged`), its journal in
-`StateDirectory=` (`0700`), its socket in `RuntimeDirectory=` (`0750`),
-`UMask=0077`; `systemctl stop` (SIGTERM) runs a last witnessing round when
-one is due and removes the socket. Then, as `alice`:
+`StateDirectory=` (`0700`), its socket in `RuntimeDirectory=` (`0750`;
+`/run` is root's), `UMask=0077`, `MemoryMax=512M`, `TasksMax=512`;
+`systemctl stop` (SIGTERM) runs a last witnessing round when one is due
+and removes the socket. Then, as `alice`:
 
 ```sh
 witness-log-hook install claude-code --daemon-user witness-log-recorder \
@@ -291,26 +384,30 @@ witness-log-hook install claude-code --daemon-user witness-log-recorder \
 **macOS (launchd), untested:** a LaunchDaemon with `UserName` and
 `GroupName` set to the recorder and the client group and the same
 `ProgramArguments` runs it the same way (peer credentials via
-`getpeereid`). launchd creates no directories: create the state directory
-(`0700`) and the socket directory (`0750`, group the client group) once,
-owned by the recorder, outside `/var/run` (emptied at boot), and set
+`getpeereid`). Use `/var/db/witness-log-recorder/state/hooks.jsonl` for
+the journal and `/var/db/witness-log-recorder/run/hookd.sock` for the
+socket: `/var/db` (`/private/var/db`) is root's, and the path is well
+under macOS's 104-byte socket limit. Not `/usr/local/var` (Homebrew may
+have given `/usr/local` to your account) and not `/var/run` (emptied at
+boot). launchd creates no directories: create `state` (`0700`) and `run`
+(`0750`, group the client group) once, owned by the recorder, and set
 `Umask` to 63 (`0077`).
 
 > **What this protects against now.** The agent's account can no longer
 > read the identity seed (the journal header and the daemon's environment
-> belong to the recorder), kill or stop the recorder, or edit, truncate or
-> delete the journal and its witnessing state: what it recorded stays
-> recorded, witnessed or not. It can still **lie in what it sends**: the
-> hook runs in its account, so an agent that controls its own hook
-> configuration can send false events, or none (with `--strict` a missing
-> recorder blocks tool calls, but a hook removed from the settings blocks
-> nothing; protect the settings file, e.g. managed settings). It can also
-> flood the recorder with events. With `--require-witnessed`, nothing runs
-> before witnesses have cosigned its intent; without it, events after the
-> last witnessed head are out of the agent's reach but rest on this one
-> machine until witnesses cosign them. Root on the machine, and a recorder
-> account the agent can become (sudo rules, shared credentials), are out
-> of scope.
+> belong to the recorder), kill or stop the recorder (also not by opening
+> connections), or edit, truncate or delete the journal and its witnessing
+> state: what it recorded stays recorded, witnessed or not. It can still
+> **lie in what it sends**, and it can still **kill its own hook process**
+> or edit the hook configuration and binaries it can write: then an event
+> is not sent at all, and a killed hook does not block the tool. Only with
+> the setup in [Against an agent with a shell](#against-an-agent-with-a-shell)
+> (tools that cannot signal the hook, managed settings, root-owned
+> binaries) does `--require-witnessed` mean that nothing runs before
+> witnesses have cosigned its intent. Without it, events after the last
+> witnessed head are out of the agent's reach but rest on this one machine
+> until witnesses cosign them. Root on the machine, and a recorder account
+> the agent can become (sudo rules, shared credentials), are out of scope.
 
 ## The daemon
 
@@ -350,9 +447,11 @@ witness-log-hookd --journal agent.jsonl --socket /run/user/1000/wl.sock \
   the daemon's environment seals it (the hook passes nothing about keys).
 - Protocol, one JSON object per line: `{"op": "event", "event_raw": <the
   text read from stdin>, "kind": null|"intent"|"result"|"memory",
-  "require_witnessed": false}` -> `{"ok", "index", "tree_size", "root",
-  "leaf"}` (plus `"covered"`, `"cosigned_size"`, `"verdict"` and, when not
-  covered, `"witness_error"` for an intent with `require_witnessed`);
+  "require_witnessed": false, "timeout": <seconds, optional>}` ->
+  `{"ok", "index", "tree_size", "root", "leaf"}` (with `require_witnessed`
+  also `"needs_witness"`, and for a leaf that needs it `"covered"`,
+  `"cosigned_size"`, `"verdict"` and, when not covered,
+  `"witness_error"`);
   `{"op": "append", "leaf": "intent"|"result"|"memory", "payload":
   <JSON>}` -> `{"ok", "index", "tree_size", "root"}`; `{"op": "status"}`;
   `{"op": "export"}` -> `{"path", "sha256", "bytes"}`
@@ -361,7 +460,8 @@ witness-log-hookd --journal agent.jsonl --socket /run/user/1000/wl.sock \
   req)` is a client for scripts. SIGTERM stops the daemon as `shutdown`
   does.
 - Witnessing: with `--directory`, every `--submit-every` appends, for
-  every intent sent with `require_witnessed`, and on shutdown; rounds run
+  every event sent with `require_witnessed` that needs it, and on
+  shutdown; rounds run
   one at a time. `--subject-org ORG` (default `$WITNESS_LOG_SUBJECT_ORG`)
   names the organisation that operates the journal, so its own witnesses
   never count as independent in the verdict (as `witness-log verify

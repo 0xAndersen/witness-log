@@ -25,9 +25,14 @@ the same request without starting Python. With ``--autostart`` and
 ``--strict`` exits 2 instead (Claude Code then blocks the tool call and
 shows the reason), for environments where an unrecorded action is worse
 than a stopped one. ``--require-witnessed`` (implies ``--strict``) also
-exits 2 for an intent that witnesses have not cosigned: the daemon appends
-it, runs a witnessing round and answers when the round covers it (or
-fails, or ``hookd --witness-timeout`` passes).
+exits 2 unless the daemon reports the event covered by a witnessed
+checkpoint or, explicitly, needing none: it appends the event, runs a
+witnessing round and answers when the round covers it (or fails, or the
+time runs out). The whole run has one deadline, ``--timeout`` (default
+30 s). These gates hold against failures and against an agent that
+leaves its hooks alone; one with a shell in this process's account and
+PID namespace can kill it (docs/wiki/Hooks.md, "Against an agent with a
+shell").
 
 ``--daemon-user USER`` accepts a daemon that runs as USER (a recorder in
 another account, ``hookd --allow-client``) instead of requiring your own
@@ -73,6 +78,7 @@ import os
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -84,6 +90,7 @@ from ._hook_event import (  # noqa: F401 -- re-exported: witness_log.hook.normal
     PROFILE_CLAUDE,
     PROFILE_GENERIC,
     _depth,
+    classify_event,
     event_leaf,
     exact_payload,
     normalize,
@@ -91,7 +98,7 @@ from ._hook_event import (  # noqa: F401 -- re-exported: witness_log.hook.normal
 )
 from .hookd import (  # noqa: F401 -- peer_uid is re-exported
     MAX_REQUEST_BYTES,
-    MAX_WITNESS_TIMEOUT,
+    ancestor_problem,
     check_private_dir,
     default_socket_path,
     fallback_socket_dir,
@@ -105,9 +112,14 @@ from .hookd import (  # noqa: F401 -- peer_uid is re-exported
 #: hook`` handed an event to; the native client never hands over twice.
 NATIVE_HANDOVER_ENV = "WITNESS_LOG_HOOK_HANDOVER"
 
-#: How long a ``require_witnessed`` request may take: the daemon answers
-#: within its ``--witness-timeout`` (at most this much less 10 s).
-WITNESSED_REPLY_TIMEOUT = MAX_WITNESS_TIMEOUT + 10.0
+#: ``--timeout``: the deadline for a whole hook run, by default. Well below
+#: a host's usual hook timeout (Claude Code's is 60 s), so the hook decides
+#: (exit 2 under ``--strict``), not the host killing it (a killed hook does
+#: not block the tool).
+DEFAULT_TIMEOUT = 30.0
+
+#: The ``"timeout"`` the install snippet gives each Claude Code hook entry.
+HOST_TIMEOUT = 60
 
 
 def _check_owner(socket_path: str, daemon_uid: Optional[int] = None) -> None:
@@ -129,19 +141,48 @@ def _check_owner(socket_path: str, daemon_uid: Optional[int] = None) -> None:
         )
 
 
-def request(socket_path: str, req: Dict[str, Any], timeout: float = 10.0, *, daemon_uid: Optional[int] = None) -> Dict[str, Any]:
+def request(
+    socket_path: str,
+    req: Dict[str, Any],
+    timeout: float = 10.0,
+    *,
+    daemon_uid: Optional[int] = None,
+    deadline: Optional[float] = None,
+) -> Dict[str, Any]:
     """One request/reply on the daemon's socket. Raises ``OSError`` when
     nothing is listening, when the socket or (on Linux, macOS and the
     BSDs) the process listening on it belongs to another user than you,
-    or with ``daemon_uid`` than that uid (nothing is sent then), and
-    ``ValueError`` on a malformed reply."""
+    or with ``daemon_uid`` than that uid, or with ``daemon_uid`` when the
+    listener's uid cannot be read (nothing is sent then), and
+    ``ValueError`` on a malformed reply. ``timeout`` bounds each step;
+    ``deadline`` (``time.monotonic()``) the whole exchange. A recorder that
+    refuses the connection answers and closes before reading, so a failed
+    send is followed by a read: the answer may be waiting."""
     _check_owner(socket_path, daemon_uid)
     want = os.getuid() if daemon_uid is None else daemon_uid
+
+    def step(capped: bool = True) -> float:
+        # Connecting and sending take at most `timeout`; waiting for the
+        # reply (a witnessing round, say) may take until the deadline.
+        if deadline is None:
+            return timeout
+        t = deadline - time.monotonic()
+        if capped:
+            t = min(timeout, t)
+        if t <= 0:
+            raise socket.timeout("timed out")  # noqa: UP041 -- an alias of TimeoutError only from 3.10
+        return t
+
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        s.settimeout(timeout)
+        s.settimeout(step())
         s.connect(socket_path)
         uid = peer_uid(s)
+        if uid is None and daemon_uid is not None:
+            raise OSError(
+                f"refusing {socket_path}: this platform cannot tell which user the process listening on it runs as, "
+                f"and --daemon-user (uid {daemon_uid}) needs to; nothing was sent"
+            )
         if uid is not None and uid != want:
             if daemon_uid is None:
                 raise OSError(
@@ -152,15 +193,32 @@ def request(socket_path: str, req: Dict[str, Any], timeout: float = 10.0, *, dae
                 f"refusing {socket_path}: the process listening on it runs as uid {uid}, not the recorder's uid "
                 f"{daemon_uid} (--daemon-user); nothing was sent"
             )
-        s.sendall(json.dumps(req, separators=(",", ":")).encode() + b"\n")
-        f = s.makefile("rb")
-        line = f.readline(MAX_REQUEST_BYTES + 1)
+        sent: Optional[OSError] = None
+        try:
+            s.settimeout(step())
+            s.sendall(json.dumps(req, separators=(",", ":")).encode() + b"\n")
+        except OSError as e:
+            sent = e
+        buf = bytearray()
+        try:
+            while b"\n" not in buf and len(buf) <= MAX_REQUEST_BYTES:
+                s.settimeout(step(capped=False))
+                chunk = s.recv(1 << 16)
+                if not chunk:
+                    break
+                buf += chunk
+        except OSError:
+            if sent is None:
+                raise
     finally:
         s.close()
-    if not line:
-        raise OSError("daemon closed the connection without replying")
+    line, newline, _rest = bytes(buf).partition(b"\n")
     if len(line) > MAX_REQUEST_BYTES:
         raise ValueError(f"reply from daemon over {MAX_REQUEST_BYTES} bytes")
+    if not newline:
+        if sent is not None:
+            raise sent
+        raise OSError("daemon closed the connection without replying")
     reply = json.loads(line)
     if not isinstance(reply, dict):
         raise ValueError("malformed reply from daemon")
@@ -316,18 +374,25 @@ def record(
     *,
     require_witnessed: bool = False,
     daemon_uid: Optional[int] = None,
+    deadline: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Send the text a hook read from stdin to the daemon (the ``event``
-    op) and return its reply. A daemon older than the ``event`` op (0.7.3
-    and before) gets the leaf this package builds itself, with ``append``;
-    it cannot witness before replying, so ``require_witnessed`` then
-    raises ``RuntimeError``. Raises ``ValueError`` for text that is not
-    JSON, as the daemon reports it."""
+    op) and return its reply, all before ``deadline``
+    (``time.monotonic()``; default: :data:`DEFAULT_TIMEOUT` from now). A
+    daemon older than the ``event`` op (0.7.3 and before) gets the leaf
+    this package builds itself, with ``append``; it cannot witness before
+    replying, so ``require_witnessed`` then raises ``RuntimeError``.
+    Raises ``ValueError`` for text that is not JSON, as the daemon reports
+    it."""
+    if deadline is None:
+        deadline = time.monotonic() + DEFAULT_TIMEOUT
     req: Dict[str, Any] = {"op": "event", "event_raw": raw, "kind": kind}
     if require_witnessed:
         req["require_witnessed"] = True
-    timeout = WITNESSED_REPLY_TIMEOUT if require_witnessed else 10.0
-    reply = request(socket_path, req, timeout=timeout, daemon_uid=daemon_uid)
+        # The daemon answers within this, from when the request arrives,
+        # so the reply comes before this hook's deadline.
+        req["timeout"] = max(0.5, deadline - time.monotonic() - 1.0)
+    reply = request(socket_path, req, timeout=10.0, daemon_uid=daemon_uid, deadline=deadline)
     if reply.get("ok") is False and reply.get("error") == "unknown op 'event'":
         if require_witnessed:
             raise RuntimeError(
@@ -335,7 +400,9 @@ def record(
                 "before replying; restart it"
             )
         leaf, payload = event_leaf(raw, kind)
-        reply = request(socket_path, {"op": "append", "leaf": leaf, "payload": payload}, daemon_uid=daemon_uid)
+        reply = request(
+            socket_path, {"op": "append", "leaf": leaf, "payload": payload}, daemon_uid=daemon_uid, deadline=deadline
+        )
         if reply.get("ok"):
             reply["leaf"] = leaf
     return reply
@@ -382,6 +449,47 @@ def native_executable() -> Optional[str]:
     if r.returncode != 0 or "witness-log hook" not in r.stdout:
         return None
     return exe
+
+
+def agent_writable(path: str) -> Optional[str]:
+    """The first of ``path`` and the directories above it (as given, and
+    resolved) that this account can change: it owns it, or its group or
+    everyone may write it (a sticky directory such as ``/tmp`` excepted).
+    None when there is none, and when running as root (the agent's account
+    is then unknown). A hook command found there could be replaced by an
+    agent running as this account (``~/.cargo/bin``, a virtual environment
+    in your home)."""
+    if not hasattr(os, "getuid") or os.getuid() == 0:
+        return None
+    me = os.getuid()
+    groups = set(os.getgroups()) | {os.getgid()}
+    for start in (os.path.abspath(path), os.path.realpath(path)):
+        p = start
+        while True:
+            try:
+                st = os.stat(p)
+            except OSError:
+                break
+            sticky = stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX
+            if st.st_uid == me:
+                return p
+            if not sticky and (st.st_mode & 0o002 or (st.st_mode & 0o020 and st.st_gid in groups)):
+                return p
+            parent = os.path.dirname(p)
+            if parent == p:
+                break
+            p = parent
+    return None
+
+
+def _agent_writable_commands(commands: List[str], python_hook: Optional[str]) -> List[Tuple[str, str]]:
+    """``(path, where)`` for each command of the snippet this account can change."""
+    out = []
+    for c in [*commands, *([python_hook] if python_hook else [])]:
+        where = agent_writable(c)
+        if where is not None:
+            out.append((c, where))
+    return out
 
 
 def _snippet(
@@ -484,13 +592,30 @@ def _snippet(
                 else "# Once the journal exists, run install again (or add --expect-identity <its identity>) so a\n"
                 "# deleted journal is never silently replaced by a new identity.\n"
             ),
+            "".join(
+                f"# WARNING: {path} can be changed by this account ({where} is yours, or writable by you): an agent\n"
+                "# running as you could replace this hook. For security use, install it root-owned (e.g. in\n"
+                "# /usr/local/bin) and run install again.\n"
+                for path, where in _agent_writable_commands(
+                    [native_exe] if native_exe else [exe] if found else [],
+                    exe if native_exe and found and not daemon_user else None,
+                )
+            ),
+            "" if not (strict or require_witnessed or daemon_user) else (
+                "# These settings bind only an agent that cannot change them or signal the hook process: for\n"
+                "# security use, follow docs/wiki/Hooks.md, 'Against an agent with a shell' (managed settings,\n"
+                "# root-owned binaries, tools in a sandbox or another account).\n"
+            ),
         ]
     )
     if host == "claude-code":
+        # The host's own limit: above the hook's --timeout (default 30 s),
+        # so the hook decides (exit 2 under --strict) instead of being killed.
+        entry = {"type": "command", "command": cmd, "timeout": HOST_TIMEOUT}
         settings = {
             "hooks": {
-                "PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": cmd}]}],
-                "PostToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": cmd}]}],
+                "PreToolUse": [{"matcher": "", "hooks": [entry]}],
+                "PostToolUse": [{"matcher": "", "hooks": [dict(entry)]}],
             }
         }
         return (
@@ -562,8 +687,17 @@ def main(argv: Optional[List[str]] = None, stdin: Any = None, stdout: Any = None
     ap.add_argument(
         "--require-witnessed",
         action="store_true",
-        help="exit 2 unless the daemon reports that witnesses (at least its --min-witnesses) cosigned a checkpoint "
-        "covering this event's intent leaf, so the tool does not run unwitnessed; implies --strict",
+        help="exit 2 unless the daemon reports that witnesses cosigned a checkpoint covering this event (an intent, "
+        "or any event not certainly a result or memory) or that it needs none; implies --strict. Holds against "
+        "failures, and against an agent only where it cannot signal this process (docs/wiki/Hooks.md)",
+    )
+    ap.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT,
+        metavar="SECONDS",
+        help=f"the deadline for the whole run (default {DEFAULT_TIMEOUT:g}); keep it below the host's hook timeout, "
+        "so this hook decides (exit 2 under --strict) rather than the host killing it",
     )
     # The native client's (witness-log hook): where its Python hand-over
     # target is. Accepted here so either command takes the same line.
@@ -632,6 +766,9 @@ def main(argv: Optional[List[str]] = None, stdin: Any = None, stdout: Any = None
             ap.error(f"--daemon-user: {e}")
     if a.require_witnessed and a.autostart and not a.directory:
         ap.error("--require-witnessed needs a daemon that witnesses: add --directory <trusted.json>")
+    if not 0 < a.timeout <= 3600:
+        ap.error("argument --timeout: must be more than 0 and at most 3600 seconds")
+    deadline = time.monotonic() + a.timeout
     strict = a.strict or a.require_witnessed
     socket_path = a.socket or default_socket_path()
     src = stdin if stdin is not None else sys.stdin
@@ -641,6 +778,10 @@ def main(argv: Optional[List[str]] = None, stdin: Any = None, stdout: Any = None
         if problem:
             raise OSError(problem)
         check_socket_dir(socket_path)
+        if daemon_uid is not None:
+            problem = ancestor_problem(socket_path, daemon_uid)
+            if problem:
+                raise OSError(f"refusing {socket_path}: {problem}")
         status = None
         if a.autostart:
             status = ensure_daemon(
@@ -650,16 +791,19 @@ def main(argv: Optional[List[str]] = None, stdin: Any = None, stdout: Any = None
                 submit_every=a.submit_every,
                 min_witnesses=a.min_witnesses,
                 expect_identity=a.expect_identity,
+                wait=max(0.1, min(5.0, deadline - time.monotonic() - 1.0)),
             )
         if a.expect_identity:
-            status = status or request(socket_path, {"op": "status"}, daemon_uid=daemon_uid)
+            status = status or request(socket_path, {"op": "status"}, daemon_uid=daemon_uid, deadline=deadline)
             want = a.expect_identity.strip().lower()
             if str(status.get("identity", "")).lower() != want:
                 raise OSError(
                     f"the daemon on {socket_path} records under identity {status.get('identity')}, not the expected "
                     f"{want}; nothing was sent"
                 )
-        reply = record(socket_path, raw, a.kind, require_witnessed=a.require_witnessed, daemon_uid=daemon_uid)
+        reply = record(
+            socket_path, raw, a.kind, require_witnessed=a.require_witnessed, daemon_uid=daemon_uid, deadline=deadline
+        )
         if not reply.get("ok"):
             raise RuntimeError(str(reply.get("error", "daemon refused the append")))
     except (OSError, ValueError, RuntimeError) as e:
@@ -667,10 +811,13 @@ def main(argv: Optional[List[str]] = None, stdin: Any = None, stdout: Any = None
         # this line is then the only sign that its audit trail has a gap.
         sys.stderr.write(f"witness-log-hook: WARNING: this event was not recorded in the audit trail: {e}\n")
         return 2 if strict else 0
-    if a.require_witnessed and reply.get("leaf") == "intent" and reply.get("covered") is not True:
+    # Fail closed: let it through only when witnesses covered the leaf or
+    # the daemon says, explicitly, that it needs none (it is certainly a
+    # result or memory event).
+    if a.require_witnessed and reply.get("covered") is not True and reply.get("needs_witness") is not False:
         sys.stderr.write(
-            f"witness-log-hook: BLOCKED: intent {reply.get('index')} is recorded, but witnesses have not cosigned it, "
-            f"so the tool must not run: {reply.get('witness_error') or 'not witnessed'}\n"
+            f"witness-log-hook: BLOCKED: {reply.get('leaf')} {reply.get('index')} is recorded, but witnesses have not "
+            f"cosigned it, so the tool must not run: {reply.get('witness_error') or 'not witnessed'}\n"
         )
         return 2
     return 0

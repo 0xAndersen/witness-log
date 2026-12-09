@@ -205,6 +205,17 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+/// A Claude Code event whose tool input (which the agent writes) nests `n`
+/// levels deep, with a decoy `hook_event_name` inside it.
+fn deep_claude(name: &str, n: usize) -> String {
+    format!(
+        "{{\"session_id\": \"s\", \"hook_event_name\": \"{name}\", \"tool_name\": \"Bash\", \"tool_input\": \
+         {{\"hook_event_name\": \"Stop\", \"x\": {}{}}}}}",
+        "[".repeat(n),
+        "]".repeat(n)
+    )
+}
+
 /// The events of test_hooks.py, plus the shapes Cursor and Codex send and
 /// the inputs where text handling could differ (CRLF, a BOM, non-ASCII,
 /// invalid UTF-8): (stdin, extra arguments).
@@ -252,6 +263,9 @@ fn fixtures() -> Vec<(Vec<u8>, Vec<&'static str>)> {
         // Codex (generic shape).
         (br#"{"tool": "shell", "args": {"command": ["ls", "-la"]}}"#.to_vec(), vec![]),
         (br#"{"tool": "shell", "args": {"command": ["ls"]}, "output": "a b"}"#.to_vec(), vec![]),
+        // Claude Code events json cannot parse: their kind comes from the top level.
+        (deep_claude("PreToolUse", 20_000).into_bytes(), vec![]),
+        (deep_claude("PostToolUse", 20_000).into_bytes(), vec![]),
     ];
     // Not recorded by either (exit 0, 2 with --strict).
     out.push((b"not json".to_vec(), vec![]));
@@ -404,12 +418,49 @@ fn exit_codes_and_messages_match_when_nothing_is_recorded() {
     let post = br#"{"hook_event_name": "PostToolUse", "session_id": "s", "tool_name": "Bash", "tool_input": {}}"#;
     let n = native(&["--socket", &d.socket, "--require-witnessed"], post);
     assert_eq!(n.status.code(), Some(0), "{}", stderr(&n));
-    // The pinned-identity event, both blocked intents, the result.
+    // An event json cannot parse (tool input nested 20,000 deep) is no
+    // way around the gate: it used to become a memory leaf and pass.
+    for name in ["PreToolUse", "PostToolUse"] {
+        let raw = deep_claude(name, 20_000);
+        let p = python_hook(
+            &py,
+            &["--socket", &d.socket, "--require-witnessed"],
+            raw.as_bytes(),
+        );
+        let n = native(
+            &["--socket", &d.socket, "--require-witnessed"],
+            raw.as_bytes(),
+        );
+        assert_eq!(
+            (p.status.code(), n.status.code()),
+            (Some(2), Some(2)),
+            "{name}"
+        );
+        let want = if name == "PreToolUse" {
+            "intent"
+        } else {
+            "result"
+        };
+        for o in [&p, &n] {
+            assert!(
+                stderr(o).starts_with(&format!("witness-log-hook: BLOCKED: {want} ")),
+                "{name}: {}",
+                stderr(o)
+            );
+        }
+    }
+    // The pinned-identity event, the blocked events, the result.
     assert_eq!(
         request(&d.socket, &json!({"op": "status"}))["leaf_count"],
-        4
+        8
     );
-    d.stop();
+    let journal = d.stop();
+    let leaves = leaves(&py, &journal);
+    let kinds: Vec<i64> = leaves
+        .iter()
+        .map(|l| l["leaf_type"].as_i64().unwrap())
+        .collect();
+    assert_eq!(kinds, [1, 1, 1, 2, 1, 1, 2, 2], "{kinds:?}");
 }
 
 /// Without `--socket` both find the daemon at the same default:
@@ -643,10 +694,124 @@ fn the_request_on_the_wire_and_the_witnessing_answer() {
         "witness-log-hook: BLOCKED: intent 7 is recorded, but witnesses have not cosigned it, so the tool must not \
          run: 1/2 witnesses cosigned size 8; need 2\n"
     );
-    assert_eq!(seen.lock().unwrap()[1]["require_witnessed"], true);
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[1]["require_witnessed"], true);
+        // The daemon is told how long this hook will wait (--timeout,
+        // default 30 s), less a margin.
+        let t = seen[1]["timeout"].as_f64().unwrap();
+        assert!(t > 25.0 && t < 30.0, "{t}");
+    }
     *covered.lock().unwrap() = json!(true);
     let n = native(&["--socket", &socket, "--require-witnessed"], b"{}");
     assert_eq!(n.status.code(), Some(0), "{}", stderr(&n));
+    // Fail closed: through only with covered true, or needs_witness false.
+    for (reply, code) in [
+        (json!({"ok": true, "index": 1, "leaf": "result"}), 2),
+        (
+            json!({"ok": true, "index": 1, "leaf": "result", "covered": "yes"}),
+            2,
+        ),
+        (
+            json!({"ok": true, "index": 1, "leaf": "result", "needs_witness": false}),
+            0,
+        ),
+        (
+            json!({"ok": true, "index": 1, "leaf": "intent", "needs_witness": true, "covered": false}),
+            2,
+        ),
+    ] {
+        let socket = dir.path(&format!("f{code}-{}.sock", reply.to_string().len()));
+        let r = reply.clone();
+        fake_daemon(&socket, move |_| format!("{r}\n").into_bytes());
+        let n = native(&["--socket", &socket, "--require-witnessed"], b"{}");
+        assert_eq!(n.status.code(), Some(code), "{reply}: {}", stderr(&n));
+    }
+}
+
+#[test]
+fn one_deadline_for_the_whole_run() {
+    // A daemon that accepts and never answers costs --timeout, not 10 s per
+    // step (or 310 s for a witnessed reply): below the host's hook timeout.
+    let dir = Dir::new("mute");
+    let socket = dir.path("s.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let t0 = Instant::now();
+    let n = native(
+        &["--socket", &socket, "--require-witnessed", "--timeout", "1"],
+        b"{}",
+    );
+    assert_eq!(n.status.code(), Some(2));
+    assert!(stderr(&n).contains("timed out"), "{}", stderr(&n));
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    for bad in ["0", "-1", "x", "4000"] {
+        let n = native(&["--socket", &socket, "--timeout", bad], b"{}");
+        assert_eq!(n.status.code(), Some(2), "{bad}");
+        assert!(stderr(&n).contains("--timeout"), "{}", stderr(&n));
+    }
+    drop(listener);
+}
+
+#[test]
+fn a_refusal_sent_before_the_request_is_read_is_what_the_client_reports() {
+    // A recorder refuses an account it does not serve without reading its
+    // request; with a large event the client's send fails (EPIPE), and the
+    // answer waiting in its socket must still be what it reports.
+    let dir = Dir::new("refuse");
+    let socket = dir.path("s.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { return };
+            let _ = conn.write_all(b"{\"ok\": false, \"error\": \"uid 4242 is not allowed to use this recorder (--allow-client)\"}\n");
+        }
+    });
+    let big = format!(
+        "{{\"tool\": \"x\", \"args\": \"{}\"}}",
+        "y".repeat(3_000_000)
+    );
+    for _ in 0..10 {
+        let n = native(&["--socket", &socket, "--strict"], big.as_bytes());
+        assert_eq!(n.status.code(), Some(2));
+        assert!(
+            stderr(&n).contains("is not allowed to use this recorder"),
+            "{}",
+            stderr(&n)
+        );
+    }
+}
+
+#[test]
+fn daemon_user_refuses_a_socket_under_a_directory_others_can_write() {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let me = unsafe { libc::getuid() }.to_string();
+    for (mode, refused) in [(0o777, true), (0o1777, false), (0o755, false)] {
+        let dir = Dir::new("anc");
+        let top = dir.0.join("top");
+        std::fs::create_dir(&top).unwrap();
+        std::fs::set_permissions(&top, std::fs::Permissions::from_mode(mode)).unwrap();
+        let socket = top.join("s.sock").to_str().unwrap().to_string();
+        fake_daemon(&socket, |_| {
+            b"{\"ok\": true, \"leaf\": \"intent\", \"index\": 0}\n".to_vec()
+        });
+        let n = native(
+            &["--socket", &socket, "--daemon-user", &me, "--strict"],
+            b"{}",
+        );
+        if refused {
+            assert_eq!(n.status.code(), Some(2));
+            assert!(
+                stderr(&n).contains(&format!(
+                    "{} has mode 0o777: its group or others can write it",
+                    top.display()
+                )),
+                "{}",
+                stderr(&n)
+            );
+        } else {
+            assert_eq!(n.status.code(), Some(0), "{mode:o}: {}", stderr(&n));
+        }
+    }
 }
 
 #[test]

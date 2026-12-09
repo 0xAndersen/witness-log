@@ -26,6 +26,11 @@
 #
 #   witness-log hook --socket /run/witness-log-recorder/hookd.sock \
 #       --daemon-user witness-log-recorder --expect-identity <hex> --strict --require-witnessed
+#
+# That hook binds an agent with a shell only if it cannot kill the hook or
+# edit its configuration: see Hooks.md, "Against an agent with a shell"
+# (managed settings, root-owned binaries, tools in a sandbox with their
+# own PID namespace or in another account).
 
 [Unit]
 Description=witness-log hook recorder (witness-log-hookd in its own account)
@@ -93,7 +98,12 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
+# Bounds, with the daemon's own (--max-connections 256, 32 per account,
+# 10 s per request): an account that opens connections without end locks
+# out only itself, and the daemon never runs out of descriptors first.
 LimitNOFILE=4096
+MemoryMax=512M
+TasksMax=512
 
 [Install]
 WantedBy=multi-user.target

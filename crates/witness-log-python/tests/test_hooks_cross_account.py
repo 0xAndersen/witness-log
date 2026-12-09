@@ -103,6 +103,8 @@ def world():
         made.append(rec)
         cli = Account(f"wlcli{tag}", [group])
         made.append(cli)
+        cli2 = Account(f"wlcl2{tag}", [group])  # a second allowed account
+        made.append(cli2)
         other = Account(f"wloth{tag}", [group])  # in the socket's group, but not allowed
         made.append(other)
         outsider = Account(f"wlout{tag}")  # not even in the group
@@ -115,6 +117,7 @@ def world():
         yield {
             "rec": rec,
             "cli": cli,
+            "cli2": cli2,
             "other": other,
             "outsider": outsider,
             "group": group,
@@ -145,8 +148,14 @@ def recorder(world):
             world["socket"],
             "--allow-client",
             world["cli"].name,
+            "--allow-client",
+            world["cli2"].name,
             "--socket-group",
             world["group"],
+            "--max-connections",
+            "64",
+            "--max-connections-per-user",
+            "8",
         ]
     )
     deadline = time.time() + 15
@@ -226,7 +235,7 @@ def test_the_native_client_records_through_the_recorder(world, recorder):
     r = cli.run([exe, "hook", "--socket", world["socket"], "--strict"], json.dumps(PRE))
     assert r.returncode == 2 and "owned by uid" in r.stderr, r.stderr
     r = cli.run([exe, "hook", "--socket", world["socket"], "--daemon-user", world["other"].name, "--strict"], json.dumps(PRE))
-    assert r.returncode == 2 and "not the recorder's uid" in r.stderr, r.stderr
+    assert r.returncode == 2 and f"neither root nor uid {world['other'].uid}" in r.stderr, r.stderr  # its directory is not theirs
     assert _status(world)["leaf_count"] == before + 2
 
 
@@ -337,7 +346,7 @@ def test_the_hook_without_daemon_user_still_refuses_another_accounts_daemon(worl
         [sys.executable, "-m", "witness_log.hook", "--socket", world["socket"], "--daemon-user", world["other"].name, "--strict"],
         json.dumps(PRE),
     )
-    assert r.returncode == 2 and "not the recorder's uid" in r.stderr, r.stderr
+    assert r.returncode == 2 and f"neither root nor uid {world['other'].uid}" in r.stderr, r.stderr  # its directory is not theirs
     r = cli.run(
         [sys.executable, "-m", "witness_log.hook", "--socket", world["socket"], "--daemon-user", rec.name, "--autostart", "--journal", "/tmp/j"],
         json.dumps(PRE),
@@ -369,6 +378,79 @@ def test_the_recorder_refuses_a_socket_directory_that_is_not_its_own(world):
         assert os.listdir(shared) == []
     finally:
         os.rmdir(shared)
+    # Its own directory, but under one the agent's account could rename.
+    opened = os.path.join(world["base"], "opened")
+    os.mkdir(opened)
+    os.chown(opened, world["cli"].uid, world["cli"].gid)
+    run = os.path.join(opened, "run")
+    os.mkdir(run, 0o700)
+    os.chown(run, rec.uid, rec.gid)
+    try:
+        r = rec.run(
+            [sys.executable, "-m", "witness_log.hookd", "--journal", os.path.join(world["base"], "state", "other.jsonl"),
+             "--socket", os.path.join(run, "hookd.sock"), "--allow-client", world["cli"].name],
+            timeout=30,
+        )
+        assert r.returncode == 2 and f"{opened} is owned by uid {world['cli'].uid}" in r.stderr, r.stderr
+    finally:
+        shutil.rmtree(opened)
+
+
+_FLOOD = """
+import json, socket, sys, time
+sock, n = sys.argv[1], int(sys.argv[2])
+held, refused = [], 0
+for _ in range(n):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(0.3)
+    try:
+        s.connect(sock)
+        line = s.makefile("rb").readline()
+    except socket.timeout:
+        held.append(s)
+        continue
+    except OSError:
+        s.close()
+        continue
+    refused += b"too many connections" in line
+    s.close()
+print(json.dumps({"held": len(held), "refused": refused}), flush=True)
+sys.stdin.read()  # hold them until told
+"""
+
+
+def test_a_client_flooding_connections_cannot_stop_the_recorder_or_lock_out_another(world, recorder):
+    """Independent review: idle connections from an allowed client used to
+    run the daemon out of descriptors, and any accept() error stopped it.
+    Now one account gets at most --max-connections-per-user (8 here); the
+    rest are answered and closed at once, and other accounts still record."""
+    cli, cli2, rec = world["cli"], world["cli2"], world["rec"]
+    flood = subprocess.Popen(
+        [sys.executable, "-c", _FLOOD, world["socket"], "200"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        user=cli.uid, group=cli.gid, extra_groups=cli.groups, cwd="/", env=ENV,
+    )
+    try:
+        got = json.loads(flood.stdout.readline())
+        assert got == {"held": 8, "refused": 192}, (got, flood.stderr.read() if flood.poll() is not None else "")
+        before = _status(world)["leaf_count"]
+        r = cli2.run([sys.executable, "-m", "witness_log.hook", "--socket", world["socket"], "--daemon-user", rec.name, "--strict"], json.dumps(PRE))
+        assert r.returncode == 0, r.stderr
+        r = cli.run([sys.executable, "-m", "witness_log.hook", "--socket", world["socket"], "--daemon-user", rec.name, "--strict"], json.dumps(PRE))
+        assert r.returncode == 2 and "too many connections from uid" in r.stderr, r.stderr
+        assert _status(world)["leaf_count"] == before + 1 and recorder.poll() is None
+    finally:
+        flood.stdin.close()
+        flood.wait(15)
+    # Released: the flooding account records again.
+    for _ in range(50):
+        r = cli.run([sys.executable, "-m", "witness_log.hook", "--socket", world["socket"], "--daemon-user", rec.name, "--strict"], json.dumps(PRE))
+        if r.returncode == 0:
+            break
+        time.sleep(0.1)
+    assert r.returncode == 0, r.stderr
+    # The events say which account sent them (owner's export shows nothing of
+    # payloads; the field is checked in test_hooks.py by disclosure).
 
 
 def test_as_the_systemd_unit_runs_it(world):

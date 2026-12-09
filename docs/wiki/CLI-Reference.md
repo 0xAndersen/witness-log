@@ -515,7 +515,7 @@ defaults to `max(2, contacted/2 + 1)`. Errors are `{"error":"..."}` with
 witness-log hook [--socket PATH] [--autostart --journal PATH [--python-hook PATH]]
                  [--directory D] [--submit-every N] [--min-witnesses N] [--expect-identity HEX]
                  [--kind intent|result|memory] [--strict] [--daemon-user USER]
-                 [--require-witnessed]  < event.json
+                 [--require-witnessed] [--timeout SECONDS]  < event.json
 ```
 
 Unix only. The native client of `witness-log-hookd` for coding-agent hooks
@@ -524,8 +524,12 @@ to the daemon's `event` op, without starting Python. A drop-in for the
 Python `witness-log-hook`: same flags, same leaves (the daemon builds
 them), same checks, same exit codes. Exit 0 when recorded, and when not
 recorded without `--strict` (a warning on stderr); 2 when not recorded
-with `--strict`, for an intent witnesses did not cosign with
-`--require-witnessed` (which implies `--strict`), and for a usage error.
+with `--strict`, with `--require-witnessed` (which implies `--strict`)
+for an event the daemon does not report witnessed or certainly needing
+no witness, and for a usage error. `--timeout` (default 30 s) bounds the
+whole run; keep it below the host's hook timeout. The gate binds an agent
+with a shell only where it cannot kill the hook or edit its configuration
+(see [Hooks](Hooks#against-an-agent-with-a-shell)).
 With `--autostart` and no daemon it hands the event to the Python hook
 (`--python-hook`, else `witness-log-hook` next to the binary or on PATH),
 which starts one. `--daemon-user USER` accepts a recorder running in that

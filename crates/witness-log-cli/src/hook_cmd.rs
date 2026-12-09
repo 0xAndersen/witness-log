@@ -10,8 +10,11 @@
 //! turns it into a leaf with the one implementation both clients share
 //! (`witness_log._hook_event`). So the leaves, exit codes and messages are
 //! the Python hook's: exit 0 whatever happens, 2 with `--strict` when the
-//! event was not recorded, 2 with `--require-witnessed` when witnesses did
-//! not cosign an intent.
+//! event was not recorded, 2 with `--require-witnessed` unless the daemon
+//! reports the event covered (`covered: true`) or, explicitly, needing no
+//! witness (`needs_witness: false`). One deadline (`--timeout`) bounds the
+//! run. Like any hook it binds an agent only where the agent cannot kill
+//! it or edit its configuration (docs/wiki/Hooks.md).
 //!
 //! What it does not do is start the daemon: with `--autostart` and no
 //! daemon answering, it executes the Python hook with the same arguments
@@ -33,7 +36,7 @@ use std::process::ExitCode;
 pub(crate) const USAGE: &str = "usage: witness-log hook [--socket PATH] [--autostart --journal PATH [--python-hook PATH]]
                         [--directory D] [--submit-every N] [--min-witnesses N] [--expect-identity HEX]
                         [--kind intent|result|memory] [--strict] [--daemon-user USER]
-                        [--require-witnessed]  < event.json
+                        [--require-witnessed] [--timeout SECONDS]  < event.json
       The native client of witness-log-hookd for coding-agent hooks: reads one JSON event
       (Claude Code, Cursor, Codex or generic) on stdin and records it, with no Python start.
       A drop-in for the Python witness-log-hook: same flags, same leaves, same exit codes.
@@ -50,8 +53,11 @@ pub(crate) const USAGE: &str = "usage: witness-log hook [--socket PATH] [--autos
       --daemon-user USER   the daemon is a recorder in this account (witness-log-hookd
                            --allow-client): its socket and process must be USER's, not yours;
                            needs --socket, refuses --autostart
-      --require-witnessed  exit 2 unless witnesses cosigned a checkpoint covering this intent
-                           (the daemon needs --directory); implies --strict
+      --require-witnessed  exit 2 unless witnesses cosigned a checkpoint covering this event
+                           (any event not certainly a result or memory; the daemon needs
+                           --directory); implies --strict
+      --timeout SECONDS    the deadline for the whole run (default 30): keep it below the
+                           host's hook timeout, so this hook decides, not the host killing it
       Exit 0 recorded (or, without --strict, not recorded: a warning on stderr), 2 not recorded
       with --strict, an unwitnessed intent with --require-witnessed, or a usage error. Unix only.";
 
@@ -75,14 +81,14 @@ mod imp {
     use super::USAGE;
     use serde_json::{json, Map, Value};
     use std::ffi::CString;
-    use std::io::{self, BufRead, BufReader, Read, Write};
+    use std::io::{self, Read, Write};
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::{AsRawFd, FromRawFd};
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitCode, Stdio};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     /// Every message starts as the Python hook's does, so whatever a host
     /// or a person greps for keeps matching.
@@ -95,11 +101,12 @@ mod imp {
     pub(super) const MAX_REPLY: u64 = 1 << 20;
     /// `hookd.MAX_REQUEST_BYTES`: the daemon refuses a longer request line.
     const MAX_REQUEST: usize = 4_000_000;
-    /// Connect, send and read timeout (the Python hook's default).
-    const TIMEOUT: Duration = Duration::from_secs(10);
-    /// For a `require_witnessed` request: the daemon answers within its
-    /// `--witness-timeout`, at most 300 s (`hookd.MAX_WITNESS_TIMEOUT`).
-    const WITNESSED_TIMEOUT: Duration = Duration::from_secs(310);
+    /// Connect, send and each read, at most (the Python hook's default).
+    const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+    /// `--timeout`: the whole run, by default (`hook.DEFAULT_TIMEOUT`),
+    /// well below a host's usual hook timeout (Claude Code: 60 s), so the
+    /// hook decides, not the host killing it.
+    const DEFAULT_TIMEOUT: f64 = 30.0;
     /// `sockaddr_un.sun_path`, with the terminating NUL.
     const SUN_PATH_MAX: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
         108
@@ -122,6 +129,8 @@ mod imp {
         daemon_uid: Option<u32>,
         require_witnessed: bool,
         python_hook: Option<String>,
+        /// `--timeout`: the deadline for the whole run.
+        timeout: Option<Duration>,
     }
 
     pub fn run(args: &[String]) -> ExitCode {
@@ -179,7 +188,8 @@ mod imp {
                     i += 1;
                 }
                 "--socket" | "--journal" | "--directory" | "--submit-every" | "--min-witnesses"
-                | "--expect-identity" | "--kind" | "--daemon-user" | "--python-hook" => {
+                | "--expect-identity" | "--kind" | "--daemon-user" | "--python-hook"
+                | "--timeout" => {
                     let value = match inline {
                         Some(v) => {
                             i += 1;
@@ -214,6 +224,20 @@ mod imp {
                             o.kind = Some(value);
                         }
                         "--daemon-user" => o.daemon_user = Some(value),
+                        "--timeout" => match value.trim().parse::<f64>() {
+                            Ok(t) if t > 0.0 && t <= 3600.0 => {
+                                o.timeout = Some(Duration::from_secs_f64(t))
+                            }
+                            Ok(_) => return Err(
+                                "argument --timeout: must be more than 0 and at most 3600 seconds"
+                                    .into(),
+                            ),
+                            Err(_) => {
+                                return Err(format!(
+                                    "argument --timeout: invalid float value: '{value}'"
+                                ))
+                            }
+                        },
                         _ => o.python_hook = Some(value),
                     }
                 }
@@ -270,14 +294,22 @@ mod imp {
     }
 
     fn record(o: &Opts, args: &[String]) -> Result<Done, String> {
+        let deadline = Instant::now()
+            + o.timeout
+                .unwrap_or_else(|| Duration::from_secs_f64(DEFAULT_TIMEOUT));
         let socket = o.socket.clone().unwrap_or_else(default_socket_path);
         if let Some(problem) = socket_path_problem(&socket) {
             return Err(problem);
         }
         check_socket_dir(&socket)?;
+        if let Some(uid) = o.daemon_uid {
+            if let Some(problem) = ancestor_problem(&socket, uid) {
+                return Err(problem);
+            }
+        }
         // Connect before reading stdin: a cold start is handed to the
         // Python hook with stdin untouched.
-        let mut conn = match Conn::open(&socket, o.daemon_uid) {
+        let mut conn = match Conn::open(&socket, o.daemon_uid, deadline) {
             Ok(c) => c,
             Err(Refusal::NotRunning(why)) if o.autostart => {
                 return hand_over(o, args, None).map_err(|e| format!("{why}; {e}"))
@@ -286,7 +318,7 @@ mod imp {
         };
         let raw = read_stdin()?;
         if let Some(expected) = &o.expect_identity {
-            let status = conn.request(&json!({"op": "status"}), TIMEOUT)?;
+            let status = conn.request(&json!({"op": "status"}), deadline)?;
             let want = expected.trim().to_lowercase();
             if py_str(
                 status
@@ -311,14 +343,15 @@ mod imp {
         );
         if o.require_witnessed {
             req.insert("require_witnessed".into(), Value::Bool(true));
+            // The daemon answers within this (from when the request
+            // arrives), so the reply comes before this hook's deadline.
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64();
+            req.insert("timeout".into(), json!((left - 1.0).max(0.5)));
         }
         let req = Value::Object(req);
-        let timeout = if o.require_witnessed {
-            WITNESSED_TIMEOUT
-        } else {
-            TIMEOUT
-        };
-        let reply = conn.request(&req, timeout)?;
+        let reply = conn.request(&req, deadline)?;
         if reply.get("ok") == Some(&Value::Bool(false))
             && reply.get("error").and_then(Value::as_str) == Some("unknown op 'event'")
         {
@@ -343,16 +376,20 @@ mod imp {
                 None => "daemon refused the append".into(),
             });
         }
+        // Fail closed: let it through only when witnesses covered the leaf
+        // or the daemon says, explicitly, that this leaf needs none (it is
+        // certainly a result or memory event).
         if o.require_witnessed
-            && reply.get("leaf").and_then(Value::as_str) == Some("intent")
             && reply.get("covered") != Some(&Value::Bool(true))
+            && reply.get("needs_witness") != Some(&Value::Bool(false))
         {
             let why = match reply.get("witness_error") {
                 Some(w) if truthy(Some(w)) => py_str(w),
                 _ => "not witnessed".into(),
             };
             return Ok(Done::Blocked(format!(
-                "intent {} is recorded, but witnesses have not cosigned it, so the tool must not run: {why}",
+                "{} {} is recorded, but witnesses have not cosigned it, so the tool must not run: {why}",
+                py_str(reply.get("leaf").unwrap_or(&Value::Null)),
                 py_str(reply.get("index").unwrap_or(&Value::Null))
             )));
         }
@@ -460,15 +497,34 @@ mod imp {
     }
 
     struct Conn {
-        reader: BufReader<UnixStream>,
+        stream: UnixStream,
+        /// Bytes read past the last reply (none, in practice).
+        pending: Vec<u8>,
+    }
+
+    /// What is left until `deadline`; an error once it has passed.
+    fn until_deadline(deadline: Instant) -> io::Result<Duration> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        Ok(left)
+    }
+
+    /// For connecting and sending: what is left, at most [`STEP_TIMEOUT`].
+    /// (Waiting for the reply, a witnessing round say, may take until the
+    /// deadline.)
+    fn left(deadline: Instant) -> io::Result<Duration> {
+        until_deadline(deadline).map(|t| t.min(STEP_TIMEOUT))
     }
 
     impl Conn {
         /// Connect to `path`, refusing a socket file owned by anyone but
         /// `daemon_uid` (default: this user) and, after connecting, a
         /// listening process running as anyone else (`SO_PEERCRED`,
-        /// `getpeereid`). Nothing is sent before both checks pass.
-        fn open(path: &str, daemon_uid: Option<u32>) -> Result<Conn, Refusal> {
+        /// `getpeereid`), or, with `daemon_uid`, one whose uid cannot be
+        /// read. Nothing is sent before these checks pass.
+        fn open(path: &str, daemon_uid: Option<u32>, deadline: Instant) -> Result<Conn, Refusal> {
             // SAFETY: getuid has no preconditions and cannot fail.
             let me = unsafe { libc::getuid() };
             let meta = std::fs::metadata(path).map_err(|e| {
@@ -496,7 +552,7 @@ mod imp {
                 }
                 _ => {}
             }
-            let stream = connect(path, TIMEOUT).map_err(|e| {
+            let stream = left(deadline).and_then(|t| connect(path, t)).map_err(|e| {
                 let why = py_err(&e, None);
                 match e.raw_os_error() {
                     Some(libc::ECONNREFUSED | libc::ENOENT) => Refusal::NotRunning(why),
@@ -505,6 +561,12 @@ mod imp {
             })?;
             match (peer_uid(&stream), daemon_uid) {
                 (Err(e), _) => return Err(Refusal::Other(py_err(&e, None))),
+                (Ok(None), Some(want)) => {
+                    return Err(Refusal::Other(format!(
+                        "refusing {path}: this platform cannot tell which user the process listening on it runs \
+                         as, and --daemon-user (uid {want}) needs to; nothing was sent"
+                    )))
+                }
                 (Ok(Some(uid)), None) if uid != me => {
                     return Err(Refusal::Other(format!(
                         "refusing {path}: the process listening on it runs as uid {uid}, not you (uid {me}); \
@@ -520,38 +582,58 @@ mod imp {
                 _ => {}
             }
             Ok(Conn {
-                reader: BufReader::new(stream),
+                stream,
+                pending: Vec::new(),
             })
         }
 
         /// One request and its reply, which must be a JSON object on one
-        /// line of at most [`MAX_REPLY`] bytes.
+        /// line of at most [`MAX_REPLY`] bytes, all before `deadline`. A
+        /// recorder that refuses the connection answers and closes before
+        /// reading, so a failed send is followed by a read: the answer may
+        /// be waiting.
         fn request(
             &mut self,
             req: &Value,
-            timeout: Duration,
+            deadline: Instant,
         ) -> Result<Map<String, Value>, String> {
             let mut line = serde_json::to_vec(req).map_err(|e| e.to_string())?;
             if line.len() > MAX_REQUEST {
                 return Err(format!("request over {MAX_REQUEST} bytes"));
             }
             line.push(b'\n');
-            let stream = self.reader.get_mut();
-            stream
-                .set_write_timeout(Some(timeout))
-                .and_then(|()| stream.set_read_timeout(Some(timeout)))
-                .and_then(|()| stream.write_all(&line))
-                .map_err(|e| py_err(&e, None))?;
-            let mut buf = Vec::new();
-            (&mut self.reader)
-                .take(MAX_REPLY + 1)
-                .read_until(b'\n', &mut buf)
-                .map_err(|e| py_err(&e, None))?;
-            if buf.is_empty() {
-                return Err("daemon closed the connection without replying".into());
-            }
+            let sent = left(deadline)
+                .and_then(|t| self.stream.set_write_timeout(Some(t)))
+                .and_then(|()| self.stream.write_all(&line));
+            let mut buf = std::mem::take(&mut self.pending);
+            let read = loop {
+                if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+                    self.pending = buf.split_off(nl + 1);
+                    break Ok(());
+                }
+                if buf.len() as u64 > MAX_REPLY {
+                    break Ok(());
+                }
+                let mut chunk = [0u8; 64 * 1024];
+                let n = until_deadline(deadline)
+                    .and_then(|t| self.stream.set_read_timeout(Some(t)))
+                    .and_then(|()| self.stream.read(&mut chunk));
+                match n {
+                    Ok(0) => break Ok(()),
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => break Err(e),
+                }
+            };
             if buf.len() as u64 > MAX_REPLY {
                 return Err(format!("reply from daemon over {MAX_REPLY} bytes"));
+            }
+            if !buf.ends_with(b"\n") {
+                // No (whole) reply: the send's failure says more, if any.
+                return Err(match (sent, read) {
+                    (Err(e), _) | (Ok(()), Err(e)) => py_err(&e, None),
+                    (Ok(()), Ok(())) => "daemon closed the connection without replying".into(),
+                });
             }
             match serde_json::from_slice::<Value>(&buf) {
                 Ok(Value::Object(m)) => Ok(m),
@@ -802,6 +884,44 @@ mod imp {
             )));
         }
         Ok(())
+    }
+
+    /// `hookd.ancestor_problem`, for `--daemon-user`: why a directory
+    /// holding the recorder's socket could let someone other than root or
+    /// the recorder replace it, or None. Every directory from the socket's
+    /// (resolved) parent up to `/` must be owned by root or the recorder
+    /// and not writable by its group or others, unless sticky (`/tmp`).
+    fn ancestor_problem(socket: &str, owner: u32) -> Option<String> {
+        let parent = Path::new(socket).parent()?;
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        // A directory that is not there fails at connect, with its reason.
+        let real = std::fs::canonicalize(parent).ok()?;
+        let mut dir = Some(real.as_path());
+        while let Some(d) = dir {
+            let st = std::fs::metadata(d).ok()?;
+            if st.uid() != 0 && st.uid() != owner {
+                return Some(format!(
+                    "refusing {socket}: {} is owned by uid {}, neither root nor uid {owner}: whoever owns it can \
+                     replace the socket",
+                    d.display(),
+                    st.uid()
+                ));
+            }
+            if st.mode() & 0o022 != 0 && st.mode() & 0o1000 == 0 {
+                return Some(format!(
+                    "refusing {socket}: {} has mode 0o{:o}: its group or others can write it, and so replace the \
+                     socket",
+                    d.display(),
+                    st.mode() & 0o7777
+                ));
+            }
+            dir = d.parent();
+        }
+        None
     }
 
     fn until(e: String) -> String {

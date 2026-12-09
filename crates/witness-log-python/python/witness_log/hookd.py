@@ -36,10 +36,18 @@ journal, stop the daemon, or rewrite what it recorded. ``--socket`` is
 required; its directory must be the daemon's own and writable by no one
 else, and the daemon sets it to mode 0750 and the socket to 0660, both
 with group ``--socket-group`` (default: the daemon's primary group), the
-group the allowed users are in. Nothing is world-accessible. Every
+group the allowed users are in. Nothing is world-accessible, and every
+directory above the socket's must be owned by root or the recorder and
+writable by no one else (sticky directories excepted). Every
 connection's peer uid must be the daemon's own or an allowed client's;
 any other connection is answered with an error and closed before a
-request is read. A client account gets a restricted set of ops:
+request is read. Every event recorded then carries ``"recorded_from":
+{"uid", "user"}``, the account the kernel says sent it. Connections are
+capped (``--max-connections``, and ``--max-connections-per-user`` per
+account; extras get an error and are closed at once), each request must
+arrive within 10 s, and no accept error stops the daemon: only
+``shutdown`` or SIGTERM does. A client account gets a restricted set of
+ops:
 
 ==============  ===========  ==============  =============================================
 op              own account  allowed client  why
@@ -64,7 +72,8 @@ anything else   (unknown)    no              default deny: a new op is the owner
 Protocol (one JSON object per line, one reply per request)::
 
     {"op": "event", "event_raw": <the text the hook read from stdin>,
-     "kind": null|"intent"|"result"|"memory", "require_witnessed": false}
+     "kind": null|"intent"|"result"|"memory", "require_witnessed": false,
+     "timeout": <seconds, optional>}
         -> {"ok": true, "index": n, "tree_size": n, "root": hex, "leaf": kind}
     {"op": "append", "leaf": "intent"|"result"|"memory", "payload": <JSON>}
         -> {"ok": true, "index": n, "tree_size": n, "root": hex}
@@ -76,14 +85,21 @@ Protocol (one JSON object per line, one reply per request)::
     {"op": "shutdown"} -> {"ok": true}; the daemon exits
 
 ``event`` turns the host's event into a leaf here, with
-:func:`witness_log._hook_event.event_leaf`, so every hook client (the
+:func:`witness_log._hook_event.classify_event`, so every hook client (the
 Python one and the native ``witness-log hook``) records the same leaf for
 the same input; text that is not JSON is answered with the parser's
-message and not recorded. With ``"require_witnessed": true`` and an intent
-leaf, the reply waits (up to ``--witness-timeout``) for a witnessing round
-that covers the leaf and adds ``"covered"`` (at least ``--min-witnesses``
-cosigned a head that includes it), ``"cosigned_size"``, ``"verdict"`` and,
-when not covered, ``"witness_error"``. Parallel requests share rounds.
+message and not recorded. With ``"require_witnessed": true`` the reply
+says ``"needs_witness"``: true for an intent and for any event not
+*certainly* a result or memory event (one too deeply nested to parse, say:
+its content must not decide that it escapes the gate). For those it waits,
+until ``--witness-timeout`` (or the request's shorter ``"timeout"``) after
+the request arrived, for a witnessing round that covers the leaf, and adds
+``"covered"`` (at least ``--min-witnesses`` cosigned a head that includes
+it AND that checkpoint verifies WITNESSED against ``--directory``:
+independent operators, ``--subject-org``'s own witnesses not counted),
+``"cosigned_size"``, ``"verdict"`` and, when not covered,
+``"witness_error"``. Parallel requests share rounds. Hook clients block
+unless ``covered`` is true or ``needs_witness`` is false.
 
 Errors: ``{"ok": false, "error": "..."}``. The payload is committed as RFC
 8785 canonical JSON (``witness_log.canonical_json``) and fsynced before
@@ -110,9 +126,17 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tup
 from . import _core, canonical_json, identity_seed_from_env, normalize_label
 from . import open as open_journal
 from ._fs import write_private
-from ._hook_event import LEAF_KINDS, event_leaf
+from ._hook_event import LEAF_KINDS, classify_event
 
 MAX_REQUEST_BYTES = 4_000_000
+
+#: How long a connection may take to deliver each request: idle or
+#: trickling clients do not hold connections (or threads) open.
+REQUEST_TIMEOUT = 10.0
+
+#: Each event a recorder with allowed clients records carries
+#: ``{"uid": n, "user": name}`` of the account that sent it under this key.
+PEER_FIELD = "recorded_from"
 
 #: The ops an allowed client account (``--allow-client``) may use; any
 #: other op is the recorder's own account's. See the module docstring.
@@ -208,6 +232,30 @@ def shared_dir(path: str, gid: int) -> str:
             "(systemd: SupplementaryGroups=)"
         ) from e
     return path
+
+
+def ancestor_problem(path: str, owner: int) -> Optional[str]:
+    """Why a directory holding ``path`` could let someone other than root
+    or uid ``owner`` replace it, or None: every directory from ``path``'s
+    resolved parent up to ``/`` must be owned by root or ``owner`` and not
+    writable by its group or others, unless sticky (as ``/tmp``: nobody
+    renames there what they do not own). The recorder checks its socket's
+    directories at start, and the hook with ``--daemon-user`` before it
+    connects (the native client words it the same). A directory that does
+    not exist is not a problem here: connecting fails, with its reason."""
+    d = os.path.realpath(os.path.dirname(os.path.abspath(path)))
+    if not os.path.isdir(d):
+        return None
+    while True:
+        st = os.stat(d)
+        if st.st_uid not in (0, owner):
+            return f"{d} is owned by uid {st.st_uid}, neither root nor uid {owner}: whoever owns it can replace the socket"
+        if st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX:
+            return f"{d} has mode {oct(st.st_mode & 0o7777)}: its group or others can write it, and so replace the socket"
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
 
 
 @functools.lru_cache(maxsize=1)
@@ -389,9 +437,15 @@ class Hookd:
         allow_clients: Optional[Sequence[Union[str, int]]] = None,
         socket_group: Optional[Union[str, int]] = None,
         witness_timeout: float = 15.0,
+        max_connections: int = 256,
+        max_connections_per_user: int = 32,
     ) -> None:
         if not hasattr(socket, "AF_UNIX"):
             raise OSError("witness-log-hookd needs Unix domain sockets")
+        if int(max_connections) < 1 or int(max_connections_per_user) < 1:
+            raise ValueError("--max-connections and --max-connections-per-user must be at least 1")
+        self.max_connections = int(max_connections)
+        self.max_connections_per_user = int(max_connections_per_user)
         self.journal = journal
         self.directory = directory
         self.submit_every = submit_every
@@ -451,6 +505,12 @@ class Hookd:
         self._rounds_finished = 0
         self._round_error: Optional[str] = None
         self._worker: Optional[threading.Thread] = None
+        # Open connections, in all and per peer uid (allowed clients).
+        self._conn_lock = threading.Lock()
+        self._open = 0
+        self._open_by_uid: Dict[Optional[int], int] = {}
+        self._peer_names: Dict[int, Optional[str]] = {}
+        self._last_accept_error = 0.0
 
     def client_group_problems(self) -> List[str]:
         """Allowed clients that are not in the socket's group, and so
@@ -481,9 +541,12 @@ class Hookd:
 
     # -- requests ---------------------------------------------------------------
 
-    def handle(self, req: Dict[str, Any], *, privileged: bool = True) -> Dict[str, Any]:
+    def handle(self, req: Dict[str, Any], *, privileged: bool = True, peer: Optional[int] = None) -> Dict[str, Any]:
         """One request. ``privileged`` is False for an allowed client
-        account, which may only use :data:`CLIENT_OPS`."""
+        account, which may only use :data:`CLIENT_OPS`. ``peer`` is the
+        sending process's uid (a recorder with allowed clients reads it),
+        recorded with every event as :data:`PEER_FIELD`."""
+        arrived = time.monotonic()
         op = req.get("op")
         if not privileged and not (isinstance(op, str) and op in CLIENT_OPS):
             return {
@@ -499,20 +562,38 @@ class Hookd:
             if kind is not None and kind not in LEAF_KINDS:
                 return {"ok": False, "error": f'kind must be "intent", "result", "memory" or null, got {kind!r}'}
             try:
-                leaf, payload = event_leaf(raw, kind)
+                leaf, payload, certain = classify_event(raw, kind)
             except ValueError as e:
                 # Not JSON: not recorded, and the hook prints this message
                 # (the one witness-log-hook printed itself through 0.7.3).
                 return {"ok": False, "error": str(e)}
-            out = self._append(leaf, payload, witness=req.get("require_witnessed") is True and leaf == "intent")
+            if peer is not None:
+                payload = {**payload, PEER_FIELD: self._peer_record(peer)}
+            gate = req.get("require_witnessed") is True
+            # Witness every leaf not certainly a result or memory event:
+            # what the agent wrote must not decide that it needs no witness.
+            needs = gate and (leaf == "intent" or not certain)
+            wait = self.witness_timeout
+            asked = req.get("timeout")
+            if isinstance(asked, (int, float)) and not isinstance(asked, bool) and asked > 0:
+                wait = min(wait, float(asked))
+            out = self._append(leaf, payload, witness=needs, deadline=arrived + wait)
             if out.get("ok"):
                 out["leaf"] = leaf
+                if gate:
+                    out["needs_witness"] = needs
             return out
         if op == "append":
             leaf = req.get("leaf", "intent")
             if leaf not in LEAF_KINDS:
                 return {"ok": False, "error": f'leaf must be "intent", "result" or "memory", got {leaf!r}'}
-            return self._append(leaf, req.get("payload"))
+            payload = req.get("payload")
+            if peer is not None:
+                if isinstance(payload, dict) and PEER_FIELD in payload:
+                    return {"ok": False, "error": f"{PEER_FIELD} is the recorder's to set"}
+                who = self._peer_record(peer)
+                payload = {**payload, PEER_FIELD: who} if isinstance(payload, dict) else {"payload": payload, PEER_FIELD: who}
+            return self._append(leaf, payload)
         if op == "status":
             with self._lock:
                 size = self.log.tree_size()
@@ -554,7 +635,20 @@ class Hookd:
             return {"ok": True}
         return {"ok": False, "error": f"unknown op {op!r}"}
 
-    def _append(self, leaf: str, payload: Any, *, witness: bool = False) -> Dict[str, Any]:
+    def _peer_record(self, uid: int) -> Dict[str, Any]:
+        """``{"uid", "user"}`` for a peer: the account the kernel says sent
+        an event (``user`` when the uid has a name)."""
+        if uid not in self._peer_names:
+            try:
+                import pwd
+
+                self._peer_names[uid] = pwd.getpwuid(uid).pw_name
+            except (ImportError, KeyError):
+                self._peer_names[uid] = None
+        name = self._peer_names[uid]
+        return {"uid": uid, "user": name} if name else {"uid": uid}
+
+    def _append(self, leaf: str, payload: Any, *, witness: bool = False, deadline: Optional[float] = None) -> Dict[str, Any]:
         try:
             # Strict: a NaN would be committed as the string "nan", the
             # same bytes as that string. The hook clients send such an
@@ -572,14 +666,17 @@ class Hookd:
         if due:
             self._submit()
         if witness:
-            out.update(self._await_witnessed(idx))
+            out.update(self._await_witnessed(idx, deadline if deadline is not None else time.monotonic() + self.witness_timeout))
         return out
 
-    def _await_witnessed(self, index: int) -> Dict[str, Any]:
-        """Wait, up to ``witness_timeout``, until a round that at least
-        ``min_witnesses`` cosigned covers leaf ``index``. Only a round that
-        starts after the leaf was appended can: it fails the wait if it
-        does not cover it, and parallel waiters share it."""
+    def _await_witnessed(self, index: int, deadline: float) -> Dict[str, Any]:
+        """Wait, until ``deadline`` (``time.monotonic()``; the request's
+        arrival plus ``--witness-timeout`` or the client's shorter
+        ``timeout``), for a round that covers leaf ``index``: at least
+        ``min_witnesses`` cosigned it and its checkpoint verifies WITNESSED
+        against ``--directory``. Only a round that starts after the leaf was
+        appended can: it fails the wait if it does not cover it, and
+        parallel waiters share it."""
         if self.directory is None:
             return {
                 "covered": False,
@@ -587,7 +684,6 @@ class Hookd:
                 "witness_error": "the daemon was started without --directory, so nothing can be witnessed",
             }
         need = index + 1
-        deadline = time.monotonic() + self.witness_timeout
         with self._wcond:
             if self._worker is None:
                 self._worker = threading.Thread(target=self._witness_worker, name="hookd-witness", daemon=True)
@@ -603,7 +699,7 @@ class Hookd:
                 elif self._stop.is_set():
                     why = "the daemon is shutting down"
                 elif time.monotonic() >= deadline:
-                    why = f"no witnessing round covered it within {self.witness_timeout:g}s (--witness-timeout)"
+                    why = "no witnessing round covered it in time (--witness-timeout, or the hook's --timeout)"
                 if why is not None:
                     return {"covered": False, "cosigned_size": self._covered, "verdict": self.last_verdict, "witness_error": why}
                 self._wcond.wait(min(0.5, max(0.0, deadline - time.monotonic())))
@@ -623,6 +719,12 @@ class Hookd:
             with self._wcond:
                 if r is None or not r.get("ok"):
                     self._round_error = (r or {}).get("error") or self.last_verdict or "the witnessing round failed"
+                elif r.get("verdict") != "witnessed":
+                    self._round_error = (
+                        f"{r.get('cosignatures')} witnesses cosigned size {r.get('tree_size')}, but that checkpoint "
+                        f"verifies {r.get('verdict')!r} against --directory, not 'witnessed' (it needs independent "
+                        "operators)"
+                    )
                 self._rounds_finished += 1
                 self._wcond.notify_all()
 
@@ -659,9 +761,13 @@ class Hookd:
         out["min_witnesses"] = self.min_witnesses
         out["refused"] = refused
         if out["ok"]:
-            with self._wcond:
-                self._covered = max(self._covered, int(out.get("tree_size") or 0))
-                self._wcond.notify_all()
+            if out.get("verdict") == "witnessed":
+                # Covered, for require_witnessed: enough cosignatures AND
+                # the verdict the directory gives them (independent
+                # operators, --subject-org's own witnesses not counted).
+                with self._wcond:
+                    self._covered = max(self._covered, int(out.get("tree_size") or 0))
+                    self._wcond.notify_all()
         else:
             why = f"{out.get('cosignatures', 0)}/{out.get('contacted', 0)} witnesses cosigned size {out.get('tree_size')}; need {self.min_witnesses}"
             if refused:
@@ -681,6 +787,9 @@ class Hookd:
         if shared:
             assert self.socket_gid is not None
             shared_dir(parent, self.socket_gid)
+            problem = ancestor_problem(self.socket_path, os.geteuid())
+            if problem:
+                raise OSError(f"refusing {self.socket_path}: {problem}")
         elif parent == os.path.abspath(fallback_socket_dir()):
             private_dir(parent)
         if os.path.exists(self.socket_path):
@@ -732,17 +841,85 @@ class Hookd:
         if self._sock is None:
             self.bind()
         assert self._sock is not None
+        backoff = 0.0
         try:
             while not self._stop.is_set():
                 try:
                     conn, _ = self._sock.accept()
                 except socket.timeout:  # noqa: UP041 -- an alias of TimeoutError only from 3.10
                     continue
-                except OSError:
-                    break
-                threading.Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
+                except OSError as e:
+                    # Out of descriptors (EMFILE), memory, a connection that
+                    # went away: never a reason to stop recording. Only
+                    # shutdown ends this loop.
+                    if self._stop.is_set():
+                        break
+                    backoff = min(1.0, max(0.05, backoff * 2))
+                    self._note(f"accept failed ({e}); still serving, retrying in {backoff:g}s")
+                    self._stop.wait(backoff)
+                    continue
+                backoff = 0.0
+                self._admit(conn)
         finally:
             self.close()
+
+    def _note(self, msg: str) -> None:
+        """A line on stderr, at most one a second."""
+        now = time.monotonic()
+        if now - self._last_accept_error >= 1.0:
+            self._last_accept_error = now
+            sys.stderr.write(f"witness-log-hookd: {msg}\n")
+
+    @staticmethod
+    def _refuse(conn: socket.socket, why: str) -> None:
+        """Answer ``why`` and close, without reading anything."""
+        try:
+            conn.settimeout(0.2)
+            conn.sendall(json.dumps({"ok": False, "error": why}).encode() + b"\n")
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def _admit(self, conn: socket.socket) -> None:
+        """Check the peer and the connection limits, then serve the
+        connection on a thread of its own. Over a limit, or with no thread
+        to spare, the connection gets a short error and is closed at once:
+        one account opening connections cannot take the others' (with
+        allowed clients the limit per uid applies) or stop the daemon."""
+        privileged, uid = self._peer_access(conn)
+        if privileged is None:
+            self._refuse(conn, f"uid {uid} is not allowed to use this recorder (--allow-client)")
+            return
+        per_user = uid is not None and self.allowed_uids is not None
+        with self._conn_lock:
+            if self._open >= self.max_connections:
+                why: Optional[str] = f"too many connections to this recorder ({self.max_connections}); try again"
+            elif per_user and self._open_by_uid.get(uid, 0) >= self.max_connections_per_user:
+                why = f"too many connections from uid {uid} ({self.max_connections_per_user}); try again"
+            else:
+                why = None
+                self._open += 1
+                self._open_by_uid[uid] = self._open_by_uid.get(uid, 0) + 1
+        if why is not None:
+            self._note(why)
+            self._refuse(conn, why)
+            return
+        try:
+            threading.Thread(target=self._serve_conn, args=(conn, privileged, uid), daemon=True).start()
+        except RuntimeError as e:  # can't start new thread
+            self._release(uid)
+            self._note(f"cannot start a thread ({e})")
+            self._refuse(conn, "the recorder is out of threads; try again")
+
+    def _release(self, uid: Optional[int]) -> None:
+        with self._conn_lock:
+            self._open -= 1
+            left = self._open_by_uid.get(uid, 1) - 1
+            if left > 0:
+                self._open_by_uid[uid] = left
+            else:
+                self._open_by_uid.pop(uid, None)
 
     def _peer_access(self, conn: socket.socket) -> Tuple[Optional[bool], Optional[int]]:
         """``(privileged, uid)`` for a connection. With allowed clients:
@@ -762,39 +939,62 @@ class Hookd:
             return False, uid
         return None, uid
 
-    def _serve_conn(self, conn: socket.socket) -> None:
-        with conn:
-            conn.settimeout(30.0)
-            privileged, uid = self._peer_access(conn)
-            if privileged is None:
-                # Refused before anything is read from the connection.
-                refusal = {"ok": False, "error": f"uid {uid} is not allowed to use this recorder (--allow-client)"}
-                try:
-                    conn.sendall(json.dumps(refusal).encode() + b"\n")
-                except OSError:
-                    pass
-                return
-            f = conn.makefile("rb")
-            try:
+    def _serve_conn(self, conn: socket.socket, privileged: bool = True, uid: Optional[int] = None) -> None:
+        try:
+            with conn:
+                buf = bytearray()
                 while True:
-                    line = f.readline(MAX_REQUEST_BYTES + 1)
-                    if not line:
+                    try:
+                        line = self._read_request(conn, buf)
+                    except ValueError as e:  # over MAX_REQUEST_BYTES: answered, then closed
+                        conn.sendall(json.dumps({"ok": False, "error": str(e)}).encode() + b"\n")
                         return
-                    if len(line) > MAX_REQUEST_BYTES:
-                        reply = {"ok": False, "error": f"request over {MAX_REQUEST_BYTES} bytes"}
-                    else:
-                        try:
-                            req = json.loads(line)
-                            if not isinstance(req, dict):
-                                raise ValueError("request must be a JSON object")
-                            reply = self.handle(req, privileged=privileged)
-                        except (ValueError, OSError, RecursionError) as e:
-                            reply = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+                    if line is None:
+                        return
+                    try:
+                        req = json.loads(line)
+                        if not isinstance(req, dict):
+                            raise ValueError("request must be a JSON object")
+                        reply = self.handle(req, privileged=privileged, peer=uid)
+                    except (ValueError, OSError, RecursionError) as e:
+                        reply = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+                    conn.settimeout(REQUEST_TIMEOUT)
                     conn.sendall(json.dumps(reply).encode() + b"\n")
                     if self._stop.is_set():
                         return
-            except OSError:
-                return
+        except OSError:
+            return
+        finally:
+            self._release(uid)
+
+    @staticmethod
+    def _read_request(conn: socket.socket, buf: bytearray) -> Optional[bytes]:
+        """The next request line, or None at end of input or when it does
+        not arrive within :data:`REQUEST_TIMEOUT` (a connection is not
+        held open by an idle or trickling client). Raises ``ValueError``
+        for a line over :data:`MAX_REQUEST_BYTES`."""
+        deadline = time.monotonic() + REQUEST_TIMEOUT
+        start = 0
+        while True:
+            nl = buf.find(b"\n", start)
+            if nl >= 0:
+                line = bytes(buf[:nl])
+                del buf[: nl + 1]
+                return line
+            if len(buf) > MAX_REQUEST_BYTES:
+                raise ValueError(f"request over {MAX_REQUEST_BYTES} bytes")
+            start = len(buf)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            conn.settimeout(left)
+            try:
+                chunk = conn.recv(1 << 16)
+            except socket.timeout:  # noqa: UP041
+                return None
+            if not chunk:
+                return None
+            buf += chunk
 
     def shutdown(self) -> None:
         self._stop.set()
@@ -815,8 +1015,14 @@ class Hookd:
         try:
             if self.directory is not None and self._since_submit > 0:
                 self._submit()
-            self.log.sync()
-            self.log.close()
+            # A round already running (for a waiting event) finishes first.
+            got = self._submit_lock.acquire(timeout=20.0)
+            try:
+                self.log.sync()
+                self.log.close()
+            finally:
+                if got:
+                    self._submit_lock.release()
         except OSError:
             pass
         try:
@@ -867,7 +1073,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=15.0,
         metavar="SECONDS",
         help="how long an event sent with require_witnessed (witness-log-hook --require-witnessed) waits for a "
-        "witnessing round that covers it (default 15; keep it well below the host's hook timeout)",
+        "witnessing round that covers it, from when it arrives (default 15; the hook's --timeout may shorten it)",
+    )
+    ap.add_argument(
+        "--max-connections",
+        type=int,
+        default=256,
+        metavar="N",
+        help="open connections at most; more are answered with an error and closed (default 256)",
+    )
+    ap.add_argument(
+        "--max-connections-per-user",
+        type=int,
+        default=32,
+        metavar="N",
+        help="with --allow-client: open connections per account at most (default 32)",
     )
     a = ap.parse_args(argv)
     if a.submit_every and not a.directory:
@@ -884,6 +1104,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             allow_clients=a.allow_client,
             socket_group=a.socket_group,
             witness_timeout=a.witness_timeout,
+            max_connections=a.max_connections,
+            max_connections_per_user=a.max_connections_per_user,
         )
         d.bind()
     except (OSError, ValueError) as e:
