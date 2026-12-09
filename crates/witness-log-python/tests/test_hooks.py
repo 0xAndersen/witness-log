@@ -1015,7 +1015,10 @@ def test_daemon_user_accepts_that_accounts_daemon_and_no_other(daemon, capsys):
     assert daemon.log.tree_size() == 1
     ev = io.StringIO(json.dumps(PRE))
     assert hook.main(["--socket", daemon.socket_path, "--daemon-user", str(os.getuid() + 1), "--strict"], stdin=ev) == 2
-    assert "not the recorder's uid" in capsys.readouterr().err
+    # Refused either way: by the peer check, or (when the test's directory
+    # belongs to this non-root user) by the check of the socket's parents.
+    err = capsys.readouterr().err
+    assert "not the recorder's uid" in err or "neither root nor uid" in err, err
     assert daemon.log.tree_size() == 1
 
 

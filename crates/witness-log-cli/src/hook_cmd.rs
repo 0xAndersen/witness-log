@@ -423,6 +423,18 @@ mod imp {
     /// Run the Python hook with this command's arguments: `exec` (stdin
     /// untouched) for a cold start, a child with `event` on its stdin for a
     /// daemon too old for the `event` op.
+    /// macOS refuses to set a socket timeout (EINVAL) once the peer has
+    /// closed its end, even with a reply still waiting to be read. The read
+    /// that follows returns at once in that state, so carry on without the
+    /// timeout rather than lose the reply (a recorder that refuses an
+    /// account answers and closes before reading anything).
+    fn timeout_set(r: io::Result<()>) -> io::Result<()> {
+        match r {
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+            other => other,
+        }
+    }
+
     fn hand_over(o: &Opts, args: &[String], event: Option<&[u8]>) -> Result<Done, String> {
         if std::env::var_os(HANDOVER_ENV).is_some() {
             return Err(format!(
@@ -603,7 +615,7 @@ mod imp {
             }
             line.push(b'\n');
             let sent = left(deadline)
-                .and_then(|t| self.stream.set_write_timeout(Some(t)))
+                .and_then(|t| timeout_set(self.stream.set_write_timeout(Some(t))))
                 .and_then(|()| self.stream.write_all(&line));
             let mut buf = std::mem::take(&mut self.pending);
             let read = loop {
@@ -616,7 +628,7 @@ mod imp {
                 }
                 let mut chunk = [0u8; 64 * 1024];
                 let n = until_deadline(deadline)
-                    .and_then(|t| self.stream.set_read_timeout(Some(t)))
+                    .and_then(|t| timeout_set(self.stream.set_read_timeout(Some(t))))
                     .and_then(|()| self.stream.read(&mut chunk));
                 match n {
                     Ok(0) => break Ok(()),
