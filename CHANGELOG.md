@@ -168,6 +168,9 @@ history or in any published package.
   falling back to `curl | sh` as root. Systemd units are hardened
   (`systemd-analyze security` 4.2 → 1.3). `.dockerignore` excludes keys and
   `.env` files in subdirectories.
+- serde 1.0.230 replaces 1.0.229, which was yanked on 2026-12-08; the new
+  release gate (cargo-deny) caught it and refused to publish until it was
+  replaced.
 - Bot commits are authored by github-actions[bot], not the maintainer;
   the status job runs every 6 hours. Pages uploads the verifier from a job
   that runs no test tooling. CODEOWNERS covers releases, deploy and the
