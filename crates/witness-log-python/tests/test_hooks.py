@@ -913,6 +913,38 @@ def test_install_prints_the_native_command_when_the_cli_is_on_path(monkeypatch):
         hook.main(["install", "claude-code", "--daemon-user", "x"], stdout=io.StringIO())
 
 
+@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGTERM"), reason="POSIX signals")
+def test_sigterm_stops_the_daemon_cleanly(tmp_path):
+    """A service manager stops the daemon with SIGTERM: it used to die on
+    the spot, leaving the socket file behind; now it stops as the shutdown
+    op does."""
+    import signal
+
+    sock, journal = str(tmp_path / "s.sock"), str(tmp_path / "j.jsonl")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "witness_log.hookd", "--journal", journal, "--socket", sock],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        for _ in range(200):
+            if os.path.exists(sock):
+                break
+            time.sleep(0.05)
+        assert hook.main(["--socket", sock, "--strict"], stdin=io.StringIO(json.dumps(PRE))) == 0
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(15) == 0, proc.stderr.read()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+    assert not os.path.exists(sock)
+    log = wl.open(journal)  # the lock is released
+    assert log.tree_size() == 1
+    log.close()
+
+
 def test_native_executable_is_found_only_when_it_has_the_hook_command(tmp_path, monkeypatch):
     monkeypatch.undo()  # the real lookup, not the autouse stand-in
     bindir = tmp_path / "bin"

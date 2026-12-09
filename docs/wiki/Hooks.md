@@ -162,14 +162,14 @@ Python hook pays an interpreter start each time; `witness-log hook`, in
 the Rust CLI, does not. Measured on a 2-CPU Linux machine with
 `benches/hook_latency.py` (200 Claude Code events per client, alternating
 `PreToolUse` and `PostToolUse`, one running daemon, wall clock per event
-including process start):
+including process start; the range of two runs):
 
 | client | median | p95 |
 |---|---|---|
-| `witness-log-hook` (Python) | 104 ms | 132 ms |
-| `witness-log hook` (native) | 2.2 ms | 2.5 ms |
-| Python, `--require-witnessed`, `PreToolUse` (3 local witnesses) | 127 ms | 160 ms |
-| native, `--require-witnessed`, `PreToolUse` (3 local witnesses) | 23 ms | 48 ms |
+| `witness-log-hook` (Python) | 104–119 ms | 132–164 ms |
+| `witness-log hook` (native) | 2.2–2.8 ms | 2.5–3.8 ms |
+| Python, `--require-witnessed`, `PreToolUse` (3 local witnesses) | 127–143 ms | 160–207 ms |
+| native, `--require-witnessed`, `PreToolUse` (3 local witnesses) | 23–27 ms | 48–61 ms |
 
 (`PostToolUse` with `--require-witnessed` costs what it costs without it.)
 
