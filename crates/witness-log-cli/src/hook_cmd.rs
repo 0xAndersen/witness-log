@@ -134,6 +134,15 @@ mod imp {
     }
 
     pub fn run(args: &[String]) -> ExitCode {
+        // main() restores the default SIGPIPE for printing to a closed pipe.
+        // Here a write to a recorder that refused and closed must be an
+        // error the hook reports (and blocks on), not a signal that kills
+        // it: Linux sends with MSG_NOSIGNAL, macOS has no such flag.
+        // SAFETY: setting a signal disposition before any thread exists has
+        // no preconditions.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        }
         if crate::asks_help(args) {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
