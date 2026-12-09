@@ -82,8 +82,26 @@ describe("@witness-log/client", { skip: existsSync(BIN) ? false : `no CLI at ${B
 
   after(async () => {
     await wl?.close();
-    for (const p of procs) p.kill();
-    await rm(tmp, { recursive: true, force: true });
+    // A witness writes its state as it shuts down, so removing the
+    // directory before it has exited can race it (ENOTEMPTY).
+    await Promise.all(
+      procs.map(
+        (p) =>
+          new Promise<void>((resolve) => {
+            if (p.exitCode !== null || p.signalCode !== null) return resolve();
+            const t = setTimeout(() => {
+              p.kill("SIGKILL");
+              resolve();
+            }, 5000);
+            p.once("exit", () => {
+              clearTimeout(t);
+              resolve();
+            });
+            p.kill();
+          }),
+      ),
+    );
+    await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it("starts a chain over MCP", () => {
