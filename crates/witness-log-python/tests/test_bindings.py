@@ -98,16 +98,18 @@ def test_snapshot_file_permissions_are_owner_only():
             os.remove(path)
 
 
-def test_full_surface_journal_selection_witness_and_equivocation():
+def test_full_surface_journal_selection_witness_and_equivocation(tmp_path):
     """Every surface added to reach parity with Rust, exercised end to end
     from Python -- including a tlog-witness service refusing an
     equivocating log, which is the whole point of the project."""
-    import tempfile, json, os
+    import json
     import witness_log as wl
 
     # 1. Identity + journaled log with restart -- the restart-as-forgery fix, from Python
     seed = wl.WitnessLog.generate().identity_bytes()
-    p = os.path.join(tempfile.gettempdir(), f"pye2e-{os.getpid()}.jsonl")
+    # A directory of its own: a pid repeats between runs, and the journal's
+    # sidecars from an earlier run would make this create refuse.
+    p = str(tmp_path / "pye2e.jsonl")
     log = wl.JournaledLog.create(p, seed)
     log.append_intent(b'{"tool":"transfer","usd":250}')
     log.append_result(b'{"status":"ok"}')
@@ -152,10 +154,6 @@ def test_full_surface_journal_selection_witness_and_equivocation():
     status, resp = svc.handle_add_checkpoint(f"old 3\n\n{forged}", 1_700_000_060)
     assert status == 422, f"equivocation must be refused with 422, got {status}: {resp}"
     print(f"4. equivocation refused (HTTP {status}) ✓")
-
-    os.remove(p)
-
-
 
 
 def test_python_agent_and_witnesses_reach_witnessed_and_refuse_forks(tmp_path):

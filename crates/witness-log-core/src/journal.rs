@@ -1563,9 +1563,15 @@ mod session_number_tests {
     use super::*;
     use crate::identity::IdentityKeypair;
 
+    /// pid plus time: a pid alone repeats between runs, and a journal's
+    /// sidecars left by one run would make the next one's create refuse.
     fn tmp(tag: &str) -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         std::env::temp_dir()
-            .join(format!("wl-sess-{tag}-{}", std::process::id()))
+            .join(format!("wl-sess-{tag}-{}-{nanos}", std::process::id()))
             .to_string_lossy()
             .into_owned()
     }

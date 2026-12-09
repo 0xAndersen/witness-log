@@ -111,9 +111,17 @@ fn finding04_journal_replay_rejects_unrecognized_leaf_type() {
     };
     assert!(bad.validate(0).is_err());
 
-    let path = std::env::temp_dir().join(format!("finding04-journal-{}.jsonl", std::process::id()));
+    // pid plus time: a pid alone repeats, and the journal's sidecars
+    // would make a later run's create refuse.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "finding04-journal-{}-{nanos}.jsonl",
+        std::process::id()
+    ));
     let p = path.to_str().unwrap();
-    let _ = std::fs::remove_file(p);
     drop(JournaledLog::create_ephemeral(p).unwrap());
     let header = std::fs::read_to_string(p).unwrap();
     let header_line = header.lines().next().unwrap().to_string();
@@ -125,7 +133,9 @@ fn finding04_journal_replay_rejects_unrecognized_leaf_type() {
         result.is_err(),
         "an unrecognized leaf_type must be rejected on replay, not silently loaded into a live tree"
     );
-    std::fs::remove_file(p).ok();
+    for f in [p.to_string(), format!("{p}.salts"), format!("{p}.lock")] {
+        std::fs::remove_file(f).ok();
+    }
 }
 
 /// Finding 04, load_snapshot's matching path: same validation gap,

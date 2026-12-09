@@ -292,9 +292,15 @@ mod integrator {
     use super::*;
     use witness_log_core::journal::JournaledLog;
 
+    /// pid plus time: a pid alone repeats between runs, and a journal's
+    /// sidecars left by one run would make the next one's create refuse.
     fn tmp(name: &str) -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         std::env::temp_dir()
-            .join(format!("persp-{name}-{}.jsonl", std::process::id()))
+            .join(format!("persp-{name}-{}-{nanos}.jsonl", std::process::id()))
             .to_str()
             .unwrap()
             .to_string()

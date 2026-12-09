@@ -50,9 +50,15 @@ fn integration_1_coding_agent_logs_tool_calls() {
 fn integration_2_long_running_service_survives_restart() {
     let identity = IdentityKeypair::generate();
     let seed = identity.to_bytes();
-    let path = std::env::temp_dir().join(format!("int2-{}.jsonl", std::process::id()));
+    // The pid alone repeats (Windows reuses them between the debug and
+    // release runs), and a journal's sidecars outlive it; a name that
+    // never repeats keeps one run's leftovers out of the next.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("int2-{}-{nanos}.jsonl", std::process::id()));
     let p = path.to_str().unwrap();
-    std::fs::remove_file(p).ok();
 
     {
         let mut log = JournaledLog::create(p, IdentityKeypair::from_bytes(&seed)).expect("create");
@@ -69,7 +75,10 @@ fn integration_2_long_running_service_survives_restart() {
         IdentityKeypair::from_bytes(&seed).public_hex(),
         "identity must survive the restart"
     );
-    std::fs::remove_file(p).ok();
+    drop(log);
+    for f in [p.to_string(), format!("{p}.salts"), format!("{p}.lock")] {
+        std::fs::remove_file(f).ok();
+    }
     // FRICTION: `create` vs `create_with_identity` is a real fork in the
     // road and picking wrong is silent. `create` should arguably be
     // renamed `create_ephemeral`, since the identity it invents is
