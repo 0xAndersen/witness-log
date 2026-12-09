@@ -154,6 +154,7 @@ mod directory_cmd;
 mod doctor;
 mod explain;
 mod fleet_cmd;
+mod hook_cmd;
 mod http;
 mod journal_serve;
 mod log_cmd;
@@ -273,6 +274,14 @@ USAGE:
       POST /append {kind,payload,outcome?}, POST /forget {index},
       POST /submit {directory_path?,want?,min?}, GET /dossier, GET /info.
       Loopback only unless --allow-remote.
+
+  witness-log hook [--socket PATH] [--autostart --journal PATH] [--kind intent|result|memory]
+                   [--strict] [--expect-identity HEX] [--daemon-user USER] [--require-witnessed]
+      Record a coding agent's tool call from its hook (Claude Code, Cursor, Codex):
+      reads one JSON event on stdin and sends it to witness-log-hookd, with no Python
+      start per event. A drop-in for the Python witness-log-hook (same flags, leaves
+      and exit codes: 0, or 2 with --strict when not recorded); a cold start with
+      --autostart is handed to it. Unix only. See docs/wiki/Hooks.md.
 
   witness-log directory build [--registry DIR | --url URL] [--include-project] [--allow-insecure] --out trusted.json
   witness-log directory add <trusted.json> --vkey <c2sp vkey> --org ORG --url URL [--compute P]
@@ -522,6 +531,7 @@ fn main() -> ExitCode {
         Some("prove-silence") => silence_cmd::run(args.get(2..).unwrap_or(&[])),
         Some("fleet") => fleet_cmd::run(args.get(2..).unwrap_or(&[])),
         Some("journal") => journal_serve::run(args.get(2..).unwrap_or(&[])),
+        Some("hook") => hook_cmd::run(args.get(2..).unwrap_or(&[])),
         Some("directory") => directory_cmd::run(args.get(2..).unwrap_or(&[])),
         Some("witness-network") => wnet_cmd::run(args.get(2..).unwrap_or(&[])),
         Some("doctor") => doctor::run(args.get(2..).unwrap_or(&[])),
