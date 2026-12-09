@@ -299,7 +299,10 @@ else out:
   writable by no one else, and every directory above it must be owned by
   root or the recorder and not writable by its group or others (sticky
   directories such as `/tmp` excepted): the daemon refuses to start
-  otherwise, and a hook with `--daemon-user` refuses to connect. The
+  otherwise, and a hook with `--daemon-user` refuses to connect (it checks
+  the path after resolving symlinks, so give it the real socket path, not
+  one through a link; the peer-uid check below still stops a fake
+  recorder). The
   daemon makes the directory `0750` and the socket `0660`, both with group
   `--socket-group` (default: its primary group), the group the allowed
   users are in. Nothing is world-accessible.

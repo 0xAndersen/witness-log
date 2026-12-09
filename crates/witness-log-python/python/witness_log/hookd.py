@@ -481,6 +481,15 @@ class Hookd:
         problem = socket_path_problem(self.socket_path)
         if problem:
             raise OSError(problem)
+        if self.allowed_uids is not None:
+            # The socket's directories are checked here, before the journal
+            # is opened: a misconfigured unit that restarts forever must not
+            # append a key binding on every attempt.
+            assert self.socket_gid is not None
+            shared_dir(os.path.dirname(os.path.abspath(self.socket_path)), self.socket_gid)
+            problem = ancestor_problem(self.socket_path, os.geteuid())
+            if problem:
+                raise OSError(f"refusing {self.socket_path}: {problem}")
         _refuse_live_socket(self.socket_path)
         self.expect_identity = check_expected_identity(journal, expect_identity)
         self.log = open_journal(journal)

@@ -963,14 +963,15 @@ def test_directories_others_can_write_above_the_socket_are_refused(tmp_path, cap
         os.chmod(top, mode)
         run = top / "run"
         run.mkdir(mode=0o700)
-        d = hookd.Hookd(str(tmp_path / f"j{mode:o}.jsonl"), str(run / "s.sock"), allow_clients=[str(os.getuid() + 1)])
+        journal = tmp_path / f"j{mode:o}.jsonl"
         if refused:
-            try:
-                with pytest.raises(OSError, match="can write it"):
-                    d.bind()
-            finally:
-                d.close()
+            # Refused before the journal is opened, so a misconfigured
+            # unit that restarts forever adds nothing to it.
+            with pytest.raises(OSError, match="can write it"):
+                hookd.Hookd(str(journal), str(run / "s.sock"), allow_clients=[str(os.getuid() + 1)])
+            assert not journal.exists()
             continue
+        d = hookd.Hookd(str(journal), str(run / "s.sock"), allow_clients=[str(os.getuid() + 1)])
         t = _serve(d)
         try:
             argv = ["--socket", d.socket_path, "--daemon-user", str(os.getuid()), "--strict"]
@@ -988,18 +989,16 @@ def test_a_recorder_for_other_accounts_refuses_a_directory_others_could_write(tm
     shared.mkdir()
     os.chmod(shared, 0o770)
     kw = {"allow_clients": [str(os.getuid() + 1)], "socket_group": os.getgid()}
-    d = hookd.Hookd(str(tmp_path / "j.jsonl"), str(shared / "s.sock"), **kw)
-    try:
-        with pytest.raises(OSError, match="can write it"):
-            d.bind()
-        os.chmod(shared, 0o700)
-        real = os.geteuid()
-        monkeypatch.setattr(os, "geteuid", lambda: real + 1)  # the directory is now someone else's
-        with pytest.raises(OSError, match="not the recorder"):
-            d.bind()
-    finally:
-        monkeypatch.undo()
-        d.close()
+    journal = tmp_path / "j.jsonl"
+    with pytest.raises(OSError, match="can write it"):
+        hookd.Hookd(str(journal), str(shared / "s.sock"), **kw)
+    os.chmod(shared, 0o700)
+    real = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: real + 1)  # the directory is now someone else's
+    with pytest.raises(OSError, match="not the recorder"):
+        hookd.Hookd(str(journal), str(shared / "s.sock"), **kw)
+    monkeypatch.undo()
+    assert not journal.exists(), "refused before the journal was opened"
     assert not (shared / "s.sock").exists()
     with pytest.raises(ValueError, match="needs --socket"):
         hookd.Hookd(str(tmp_path / "k.jsonl"), allow_clients=["0"])

@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+### A recorder the agent cannot read or stop, and a native hook
+
+The Claude Code hook path is witness-log's lead use: a record of what a
+coding agent did that the agent cannot erase. Two things stood in the way.
+Every hook event started a Python process, and the recorder ran as the
+agent's own user, so the agent could read the identity seed, stop the
+recorder and erase whatever had not been witnessed yet.
+
+- **`witness-log hook`** (Unix): a native, drop-in client for the hook
+  daemon, about 2.7 ms per event against about 110 ms for the Python hook.
+  It sends the host's raw event to a new daemon op, `event`, so leaves are
+  built in one place for both clients; older hooks and daemons keep
+  working. A cold start or an older daemon hands over to the Python hook.
+  `witness-log-hook install` prints the native command when the CLI is on
+  `PATH`, warns about command paths the account can change, and sets the
+  host's hook timeout.
+- **A recorder in its own account.** `witness-log-hookd --allow-client
+  USER` (repeatable) and `--socket-group` serve other accounts through a
+  `0750` directory and a `0660` socket; each connection's peer uid is
+  checked, and client accounts may only record events and read `status`
+  (no export, submit, sync or shutdown). Every event records which account
+  sent it (`recorded_from`). Connections are capped overall and per
+  account (`--max-connections`, `--max-connections-per-user`), and the
+  socket's directory and every directory above it must be root's or the
+  recorder's. The hook talks to such a recorder with `--daemon-user USER`.
+  A hardened systemd unit is in `deploy/hooks/witness-log-recorder.service`.
+- **`--require-witnessed`**: the hook blocks a tool call until its intent
+  is covered by a checkpoint that witnesses cosigned and that verifies
+  WITNESSED against the directory (about 27 ms per call with the native
+  client and local witnesses). Content can never lower an event's kind, so
+  an intent is never recorded as something that skips the gate.
+- `--timeout` bounds each hook run (default 30 s, under the host's 60 s).
+- What this does and does not protect against is spelled out in
+  [Hooks](docs/wiki/Hooks.md), "Against an agent with a shell": the hook
+  process runs in the agent's account, so an agent with a shell there can
+  kill it; the agent's tools must run where they cannot signal the hook,
+  and the hook settings and binaries must be where the agent cannot edit
+  them.
+
 ## 0.7.3 — 2026-12-08
 
 A security release from a full outside audit of 0.7.2: eight independent
