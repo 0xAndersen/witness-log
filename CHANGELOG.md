@@ -41,6 +41,16 @@ recorder and erase whatever had not been witnessed yet.
   and the hook settings and binaries must be where the agent cannot edit
   them.
 
+### Fixes and dependencies
+
+- On macOS the native hook was killed by SIGPIPE when a recorder refused
+  and closed the connection, instead of reporting (and blocking on) the
+  refusal; it also no longer fails when macOS refuses a socket timeout on
+  a closed peer.
+- rustls 0.23.49 and webpki-roots 1.0.12 (the TLS stack behind HTTPS
+  witnesses and its bundled roots), rand 0.8.8; the Python bindings take
+  ed25519-dalek 2.2.0 and zeroize 1.9.2.
+
 ## 0.7.3 — 2026-12-08
 
 A security release from a full outside audit of 0.7.2: eight independent
