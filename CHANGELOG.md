@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.4 — 2026-12-21
 
 ### A recorder the agent cannot read or stop, and a native hook
 

@@ -120,7 +120,7 @@ def test_record_receipt_proof_hashes_to_anchor_proof_hash(tmp_path):
     proof = json.loads(leaf["anchor_proof_json"])
     assert proof["chain_id"] == "eip155:8453" and proof["profile"] == "ap2" and "tx_ref" not in proof and "account" not in proof
     assert proof["mandate_sha256"] == ap2.mandate_hash(MANDATE)
-    assert "settlement" not in proof  # committed, not carried (0.7.3)
+    assert "settlement" not in proof  # committed, not carried (0.7.4)
     opening = ap2.read_openings(b.path())[i]
     assert opening["settlement"] == SETTLEMENT
     assert opening["tx_ref"] == "0xabc" and opening["account"].startswith("eip155:8453:0x1111")

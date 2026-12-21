@@ -20,7 +20,7 @@ import (
 	witnesslog "github.com/0xAndersen/witness-log/clients/go"
 )
 
-const version = "0.7.3"
+const version = "0.7.4"
 
 type verifyOptions struct {
 	ExpectedIdentityPubkey *string           `json:"expected_identity_pubkey"`

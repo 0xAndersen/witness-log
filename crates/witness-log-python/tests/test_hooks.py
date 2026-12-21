@@ -689,7 +689,7 @@ def test_require_witnessed_blocks_a_reply_that_does_not_say_witnessed_or_not_nee
 
 
 class _Hookd073(hookd.Hookd):
-    """A daemon from before the event op (0.7.3)."""
+    """A daemon from before the event op (0.7.4)."""
 
     def handle(self, req, **kw):
         if req.get("op") == "event":

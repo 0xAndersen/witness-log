@@ -95,7 +95,7 @@ first failed check ends it and nothing after it runs; it prints
 `verified and installed` only when everything passed.
 
 ```sh
-VER=v0.7.3
+VER=v0.7.4
 ARCH=$(uname -m)            # x86_64 or aarch64
 (
   set -euo pipefail

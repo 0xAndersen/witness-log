@@ -65,7 +65,7 @@ with git, not from the release; releases are cut by dispatching
 digest is the check that matters):
 
 ```sh
-VER=v0.7.3
+VER=v0.7.4
 COMMIT=$(git ls-remote https://github.com/0xAndersen/witness-log "refs/tags/$VER^{}" | cut -f1)
 [ -n "$COMMIT" ] || COMMIT=$(git ls-remote https://github.com/0xAndersen/witness-log "refs/tags/$VER" | cut -f1)
 gh attestation verify SHA256SUMS --repo 0xAndersen/witness-log \
@@ -115,7 +115,7 @@ CI pin check and `publish-crates.yml` run that check themselves
 their own attestation from `.github/workflows/docker.yml`:
 
 ```sh
-gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.3 --repo 0xAndersen/witness-log \
+gh attestation verify oci://ghcr.io/0xandersen/witness-log:0.7.4 --repo 0xAndersen/witness-log \
   --signer-workflow 0xAndersen/witness-log/.github/workflows/docker.yml --deny-self-hosted-runners
 ```
 
