@@ -47,9 +47,11 @@ recorder and erase whatever had not been witnessed yet.
   and closed the connection, instead of reporting (and blocking on) the
   refusal; it also no longer fails when macOS refuses a socket timeout on
   a closed peer.
-- rustls 0.23.49 and webpki-roots 1.0.12 (the TLS stack behind HTTPS
-  witnesses and its bundled roots), rand 0.8.8; the Python bindings take
-  ed25519-dalek 2.2.0 and zeroize 1.9.2.
+- webpki-roots 1.0.12 (the root certificates behind HTTPS witnesses),
+  rand 0.8.8; the Python bindings take ed25519-dalek 2.2.0 and zeroize
+  1.9.2. rustls stays at 0.23.46 (its latest security fixes): 0.23.48
+  deprecates the `ring` provider witness-log uses, because `ring` has no
+  post-quantum key exchange, and moving off it is its own change.
 
 ## 0.7.3 — 2026-12-08
 
