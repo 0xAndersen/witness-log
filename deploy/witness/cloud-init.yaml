@@ -64,9 +64,9 @@ write_files:
       # ---- pinned software: change a version only together with its hash ----
       # RELEASE PIN (bumped after each release, RELEASING.md): the witness-log
       # release installed, and the SHA-256 of that release's SHA256SUMS file.
-      WL_VERSION="v0.7.3"
-      WL_SUMS_SHA256="8f611933ea8b0c32fdc109401a6b6d5e94f8644cdb99ce2bc183eac3247ccdd8"
-      WL_REF="v0.7.3"                # repo tag the systemd unit is fetched from; keep it a release tag, not a branch
+      WL_VERSION="v0.7.4"
+      WL_SUMS_SHA256="99fad49b5f26276b82bfc6b090efe01164bd67cb3972c0b311841edd0dc064e3"
+      WL_REF="v0.7.4"                # repo tag the systemd unit is fetched from; keep it a release tag, not a branch
       CADDY_VERSION="2.11.7"         # Caddy release to install
       CADDY_SUMS_SHA256="5d27b76b95f496638d79208c55250317b8755fd9e90005f7466aa32956944a90"   # SHA-256 of caddy_<CADDY_VERSION>_checksums.txt
 
@@ -76,7 +76,7 @@ write_files:
       #!/usr/bin/env bash
       set -euo pipefail
       . /etc/witness-log/env
-      WL_REF="${WL_REF:-v0.7.3}"
+      WL_REF="${WL_REF:-v0.7.4}"
       # SHA-256 of deploy/witness/witness-log-witness.service at WL_REF (not
       # of the file in this commit: WL_VERSION and WL_REF name the same,
       # already published release, and its unit matches its binary). A
