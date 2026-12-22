@@ -1,7 +1,7 @@
 # @witness-log/ai-sdk
 
 [witness-log](https://github.com/0xAndersen/witness-log) for the
-[Vercel AI SDK](https://ai-sdk.dev) v5: record what an agent intended and
+[Vercel AI SDK](https://ai-sdk.dev) v5, v6 and v7: record what an agent intended and
 what happened, in an append-only Merkle log that independent witnesses can
 cosign and anyone can verify offline.
 
@@ -67,11 +67,14 @@ const dossier = log.exportDossier();
 
 ### `witnessMiddleware(log)`: at the model boundary
 
-A `LanguageModelV2Middleware` for `wrapLanguageModel`. Every tool call the
+A middleware for `wrapLanguageModel` in AI SDK 5, 6 and 7 (one value fits
+all three). Every tool call the
 model emits becomes an intent leaf (including provider-executed tools and
 tools you did not write), the result a later prompt carries for such a
 call becomes a result leaf, and each generation adds a memory leaf (model,
-finish reason, usage; `recordText: true` adds the text). Covers
+finish reason as a string on every version, usage; `recordText: true`
+adds the text). A tool call the user denied (AI SDK 6+ tool approval) is
+recorded with outcome `denied`, never `ok`. Covers
 `generateText` and `streamText`.
 
 ```ts
@@ -157,7 +160,9 @@ from `ai/test` (two-step tool call, errors, redaction, streaming tools,
 middleware over `generateText` and `streamText`, forged and replayed tool
 results in message history, the telemetry exporter
 through a `BasicTracerProvider`), and checks every resulting dossier with
-both verifiers.
+both verifiers. `test/spec-versions.test.mjs` runs `witnessTools` and the
+middleware against whichever AI SDK is installed; CI runs it on 5, 6 and 7.
+`witnessTelemetry` is tested on AI SDK 5 only so far.
 
 ## License
 

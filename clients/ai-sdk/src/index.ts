@@ -1,12 +1,13 @@
 /**
- * `@witness-log/ai-sdk`: witness-log for the Vercel AI SDK (v5).
+ * `@witness-log/ai-sdk`: witness-log for the Vercel AI SDK (v5, v6 and v7).
  *
  * Three ways in, pick the one that matches where you want the record made:
  *
  * - `witnessTools(tools, log)` wraps each tool's `execute`: an intent leaf
  *   before the tool runs, a result leaf after. Fail-closed: if the intent
  *   cannot be committed, the tool does not run.
- * - `witnessMiddleware(log)` is a `LanguageModelV2Middleware`: records every
+ * - `witnessMiddleware(log)` is a language model middleware (AI SDK 5, 6
+ *   and 7): records every
  *   tool call the model emits (intent) and, for those calls, the result a
  *   later prompt carries (result), plus one memory leaf per generation.
  *   Works with provider-executed tools and with tools you did not write.
@@ -21,7 +22,6 @@
  * (`openLog(path, { storePayloads: true })`).
  */
 import type { Log } from "@witness-log/node";
-import type { LanguageModelV2Middleware, LanguageModelV2StreamPart } from "@ai-sdk/provider";
 
 export { openLog, verifyDossier, verifyDossierNative, type Log } from "@witness-log/node";
 
@@ -164,6 +164,46 @@ export interface WitnessMiddlewareOptions {
 
 const DEFAULT_MAX_PENDING_CALLS = 10_000;
 
+/**
+ * What `witnessMiddleware` returns: one value that `wrapLanguageModel`
+ * accepts in AI SDK 5 (`LanguageModelV2Middleware`), 6 (`V3`) and 7 (`V4`).
+ * The three differ in the version tag they declare (`middlewareVersion:
+ * "v2"`, `specificationVersion: "v3"` or `"v4"`), which no AI SDK reads at
+ * run time, so `specificationVersion` is typed loosely here; the stream
+ * parts and results it touches have the same fields in all three.
+ */
+export interface WitnessMiddleware {
+  readonly middlewareVersion: "v2";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly specificationVersion: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  wrapGenerate: (options: any) => Promise<any>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  wrapStream: (options: any) => Promise<any>;
+}
+
+/** The fields of a model call's options, result and stream parts this middleware reads (the same in AI SDK 5, 6 and 7). */
+interface ModelLike {
+  modelId: string;
+}
+interface CallOptionsLike {
+  prompt?: unknown;
+}
+type ContentPartLike =
+  | { type: "tool-call"; toolCallId: string; toolName: string; input: string; providerExecuted?: boolean }
+  | { type: "text"; text: string }
+  | { type: string };
+interface GenerateResultLike {
+  content: ContentPartLike[];
+  finishReason?: unknown;
+  usage?: unknown;
+}
+type StreamPartLike =
+  | { type: "tool-call"; toolCallId: string; toolName: string; input: string; providerExecuted?: boolean }
+  | { type: "text-delta"; delta: string }
+  | { type: "finish"; finishReason?: unknown; usage?: unknown }
+  | { type: string };
+
 /** A tool call this middleware recorded and has not yet seen the result of. */
 interface PendingCall {
   intentIndex: number;
@@ -171,7 +211,8 @@ interface PendingCall {
 }
 
 /**
- * A `LanguageModelV2Middleware` for `wrapLanguageModel({ model, middleware })`.
+ * A middleware for `wrapLanguageModel({ model, middleware })` in AI SDK 5,
+ * 6 or 7 (see {@link WitnessMiddleware}).
  * Every tool call the model emits becomes an intent leaf (including
  * provider-executed ones); each generation adds a memory leaf.
  * `wrapGenerate` and `wrapStream` are both covered.
@@ -185,7 +226,7 @@ interface PendingCall {
  * instance. For the result of a tool your server runs, `witnessTools`
  * records what `execute` returned instead.
  */
-export function witnessMiddleware(log: Log, opts: WitnessMiddlewareOptions = {}): LanguageModelV2Middleware {
+export function witnessMiddleware(log: Log, opts: WitnessMiddlewareOptions = {}): WitnessMiddleware {
   const maxPending = opts.maxPendingCalls ?? DEFAULT_MAX_PENDING_CALLS;
   if (!Number.isSafeInteger(maxPending) || maxPending < 1) throw new RangeError("maxPendingCalls must be a positive integer");
   // Call id -> the intent awaiting its result. A Map iterates in insertion
@@ -209,16 +250,21 @@ export function witnessMiddleware(log: Log, opts: WitnessMiddlewareOptions = {})
     }
     for (const [toolCallId, part] of latest) {
       const call = pending.get(toolCallId)!;
-      const output = part.output as { type?: string; value?: unknown } | undefined;
+      const output = part.output as { type?: string; value?: unknown; reason?: unknown } | undefined;
       const isError = output?.type === "error-text" || output?.type === "error-json";
+      // AI SDK 6+: the user (or an approval policy) refused the call, so it
+      // never ran. Recorded as its own outcome, never as "ok".
+      const isDenied = output?.type === "execution-denied";
       const payload: Record<string, unknown> = {
         profile: "ai-sdk.model-tool-result/1",
         tool: call.tool,
         tool_call_id: toolCallId,
         intent_index: call.intentIndex,
-        outcome: isError ? "error" : "ok",
+        outcome: isDenied ? "denied" : isError ? "error" : "ok",
       };
-      if (isError) payload.error = jsonSafe(output?.value);
+      if (isDenied) {
+        if (typeof output?.reason === "string") payload.reason = output.reason;
+      } else if (isError) payload.error = jsonSafe(output?.value);
       else if (opts.recordOutputs !== false) payload.output = jsonSafe(output?.value ?? null);
       log.appendResult(payload);
       pending.delete(toolCallId);
@@ -248,41 +294,61 @@ export function witnessMiddleware(log: Log, opts: WitnessMiddlewareOptions = {})
       profile: "ai-sdk.generation/1",
       model: modelId,
       mode,
-      finish_reason: finishReason ?? null,
+      finish_reason: finishReasonOf(finishReason),
       usage: jsonSafe(usage ?? null),
     };
+    // AI SDK 6+ gives { unified, raw }; the leaf keeps the unified string
+    // (as AI SDK 5 gives it) and the provider's own value beside it.
+    const raw = (finishReason as { raw?: unknown } | null | undefined)?.raw;
+    if (typeof finishReason === "object" && finishReason !== null && typeof raw === "string") payload.finish_reason_raw = raw;
     if (opts.recordText && text !== undefined) payload.text = text;
     log.appendMemory(payload);
   };
 
   return {
     middlewareVersion: "v2",
-    wrapGenerate: async ({ doGenerate, params, model }) => {
+    specificationVersion: "v4",
+    wrapGenerate: async ({ doGenerate, params, model }: { doGenerate: () => PromiseLike<GenerateResultLike>; params: CallOptionsLike; model: ModelLike }) => {
       recordPromptResults(params.prompt);
       const result = await doGenerate();
       let text = "";
       for (const part of result.content) {
-        if (part.type === "tool-call") recordToolCall(model.modelId, part);
-        if (part.type === "text") text += part.text;
+        if (isToolCall(part)) recordToolCall(model.modelId, part);
+        else if (part.type === "text") text += (part as { text: string }).text;
       }
       recordGeneration(model.modelId, result.finishReason, result.usage, text, "generate");
       return result;
     },
-    wrapStream: async ({ doStream, params, model }) => {
+    wrapStream: async ({ doStream, params, model }: { doStream: () => PromiseLike<{ stream: ReadableStream<StreamPartLike> }>; params: CallOptionsLike; model: ModelLike }) => {
       recordPromptResults(params.prompt);
       const { stream, ...rest } = await doStream();
       let text = "";
-      const tap = new TransformStream<LanguageModelV2StreamPart, LanguageModelV2StreamPart>({
+      const tap = new TransformStream<StreamPartLike, StreamPartLike>({
         transform(part, controller) {
-          if (part.type === "tool-call") recordToolCall(model.modelId, part);
-          else if (part.type === "text-delta") text += part.delta;
-          else if (part.type === "finish") recordGeneration(model.modelId, part.finishReason, part.usage, text, "stream");
+          if (isToolCall(part)) recordToolCall(model.modelId, part);
+          else if (part.type === "text-delta") text += (part as { delta: string }).delta;
+          else if (part.type === "finish") {
+            const f = part as { finishReason?: unknown; usage?: unknown };
+            recordGeneration(model.modelId, f.finishReason, f.usage, text, "stream");
+          }
           controller.enqueue(part);
         },
       });
       return { stream: stream.pipeThrough(tap), ...rest };
     },
   };
+}
+
+function isToolCall(part: { type: string }): part is { type: "tool-call"; toolCallId: string; toolName: string; input: string; providerExecuted?: boolean } {
+  return part.type === "tool-call";
+}
+
+/** AI SDK 5 gives a finish reason as a string, 6 and 7 as `{ unified, raw }`: the leaf always holds the string. */
+function finishReasonOf(finishReason: unknown): unknown {
+  if (typeof finishReason === "object" && finishReason !== null && "unified" in finishReason) {
+    return (finishReason as { unified?: unknown }).unified ?? null;
+  }
+  return finishReason ?? null;
 }
 
 // -------------------------------------------------------------- telemetry

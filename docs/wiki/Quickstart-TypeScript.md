@@ -16,7 +16,7 @@ Three packages, all ESM with types, Node 20+:
 | package | what it is | needs |
 |---|---|---|
 | [`@witness-log/node`](https://github.com/0xAndersen/witness-log/tree/main/clients/node) | the log: `openLog`, append, `forget`, `disclose`, `exportDossier`, `submit`, both verifiers. The Rust core as a native addon (napi-rs). | a Rust toolchain to build it, until it is on npm |
-| [`@witness-log/ai-sdk`](https://github.com/0xAndersen/witness-log/tree/main/clients/ai-sdk) | Vercel AI SDK v5: `witnessTools`, `witnessMiddleware`, `witnessTelemetry` | `ai ^5` |
+| [`@witness-log/ai-sdk`](https://github.com/0xAndersen/witness-log/tree/main/clients/ai-sdk) | Vercel AI SDK v5–v7: `witnessTools`, `witnessMiddleware` (5, 6, 7), `witnessTelemetry` (5) | `ai ^5 \|\| ^6 \|\| ^7` |
 | [`@witness-log/client`](https://github.com/0xAndersen/witness-log/tree/main/clients/typescript) | the pure-TypeScript verifier (`verifyDossier`), plus typed wrappers for the CLI and the MCP server | nothing, for verifying |
 
 ---
