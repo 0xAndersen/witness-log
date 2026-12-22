@@ -108,6 +108,19 @@ jobs:
         run: |
           npm run build
           npm test
+      - name: "@witness-log/ai-sdk on AI SDK 6 and 7"
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        working-directory: clients
+        # The middleware is one value for AI SDK 5, 6 and 7; the tests above
+        # run on 5 (the lockfile). Same leaves on each: a string finish
+        # reason, a denied call recorded as denied.
+        run: |
+          for v in "6 3" "7 4"; do
+            set -- $v
+            npm install --no-save --ignore-scripts -w ai-sdk "ai@^$1" "@ai-sdk/provider@^$2"
+            (cd ai-sdk && rm -rf dist/src && npx tsc -p tsconfig.src.json && node --test test/spec-versions.test.mjs)
+          done
+          git diff --exit-code -- package-lock.json ai-sdk/package.json
       - name: Test create-witness-log (generates and runs both templates)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         working-directory: clients/create-witness-log

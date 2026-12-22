@@ -16,7 +16,7 @@ removed, a package on npm with one of these names is not from this project.
   `step`, `forget`, `disclose`, `exportDossier`, `submit` to witnesses over
   `fetch`, `verifyDossier` (pure TypeScript) and `verifyDossierNative` (the
   Rust verifier). No Python, no CLI.
-- `@witness-log/ai-sdk` (`clients/ai-sdk`): Vercel AI SDK v5.
+- `@witness-log/ai-sdk` (`clients/ai-sdk`): Vercel AI SDK v5, v6 and v7.
   `witnessTools(tools, log)`, `witnessMiddleware(log)`, `witnessTelemetry(log)`.
 - `@witness-log/client` (`clients/typescript`): the pure-TypeScript
   verifier on its own, plus typed wrappers for the `witness-log` CLI

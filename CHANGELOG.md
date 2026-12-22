@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Vercel AI SDK 6 and 7
+
+- `@witness-log/ai-sdk` works with AI SDK 5, 6 and 7 (peer ranges
+  `ai ^5 || ^6 || ^7`, `@ai-sdk/provider ^2 || ^3 || ^4`). `witnessMiddleware`
+  returns one value that `wrapLanguageModel` accepts in all three; CI runs
+  `witnessTools` and the middleware on each. `witnessTelemetry` is still
+  tested on AI SDK 5 only.
+- **A denied tool call is recorded as denied.** AI SDK 6 added tool
+  approval: a call the user refuses comes back as an `execution-denied`
+  result. The middleware recorded it as outcome `ok` with a null output;
+  it now records outcome `denied` and the reason. (AI SDK 5 has no denials.)
+- The generation leaf's `finish_reason` stays a string: AI SDK 6+ gives
+  `{ unified, raw }`; the leaf keeps `unified` and adds `finish_reason_raw`.
+
 ## 0.7.4 — 2026-12-21
 
 ### A recorder the agent cannot read or stop, and a native hook

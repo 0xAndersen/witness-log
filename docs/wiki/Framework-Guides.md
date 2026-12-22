@@ -32,7 +32,7 @@ repository ([Quickstart: TypeScript](Quickstart-TypeScript#0-install)).
 
 | framework | package | adapter | handoff |
 |---|---|---|---|
-| Vercel AI SDK v5 | `@witness-log/ai-sdk` | `witnessTools(tools, log)` around each tool's `execute`; `witnessMiddleware(log)` at the model boundary; `witnessTelemetry(log)` as a span exporter ([README](https://github.com/0xAndersen/witness-log/tree/main/clients/ai-sdk)) | – |
+| Vercel AI SDK v5–v7 | `@witness-log/ai-sdk` | `witnessTools(tools, log)` around each tool's `execute`; `witnessMiddleware(log)` at the model boundary; `witnessTelemetry(log)` as a span exporter ([README](https://github.com/0xAndersen/witness-log/tree/main/clients/ai-sdk)) | – |
 | an MCP SDK `Client` you call tools through (a gateway) | `@witness-log/node` | `log.step` around `client.callTool` ([README](https://github.com/0xAndersen/witness-log/tree/main/clients/node), below) | – |
 
 ```ts
